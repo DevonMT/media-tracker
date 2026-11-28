@@ -166,9 +166,10 @@
  */
 
 .ds-bar:has(> .ds-theme) {
+  --ds-bar-gap: 6px;
   position: sticky;
   top: 0;
-  gap: 6px;
+  gap: var(--ds-bar-gap);
   height: 56px;
   min-height: 56px;
   padding: 0 20px;
@@ -203,7 +204,7 @@
 
 .ds-bar:has(> .ds-theme) .ds-mark {
   gap: 9px;
-  min-height: 40px;
+  min-height: 44px;
   padding: 0 4px;
   border-radius: 10px;
   color: var(--ink);
@@ -229,12 +230,16 @@
 
 /* The place, and the switcher when there is a menu behind it. Without one
    (signed out, offline) chrome.js swaps the button for a <span> of the same
-   class: a button that opens nothing is a broken button. */
+   class: a button that opens nothing is a broken button.
+
+   Every tap target in the bar and its menus is at least 44px on its short
+   side, and separate targets in a row sit at least --space-2 apart (#1048:
+   People and Account were 40px wide with 4px between them). */
 .ds-switch {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  height: 40px;
+  height: 44px;
   min-width: 0;
   padding: 0 10px;
   border: 0;
@@ -254,7 +259,7 @@
 
 /* The ellipsis needs overflow: hidden, which clips to the line box, and the
    button's line-height of 1 is shorter than the face's descenders: the "g"
-   in "Morning Brief" lost its tail. The button is a fixed 40px, so a taller
+   in "Morning Brief" lost its tail. The button is a fixed 44px, so a taller
    line here moves nothing. */
 .ds-switch span {
   overflow: hidden;
@@ -285,7 +290,7 @@ span.ds-switch {
 .ds-nav {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-2, 8px);
   flex: 0 0 auto;
 }
 
@@ -300,8 +305,8 @@ span.ds-switch {
   position: relative;
   display: grid;
   place-items: center;
-  width: 40px;
-  height: 40px;
+  width: 44px;
+  height: 44px;
   padding: 0;
   border: 0;
   border-radius: 10px;
@@ -367,8 +372,8 @@ span.ds-switch {
 
 .ds-people .ds-badge {
   position: absolute;
-  top: 2px;
-  right: 0;
+  top: 4px;
+  right: 2px;
 }
 
 /* The avatar is the platform's hexagon, which brings its own edge: never
@@ -391,7 +396,7 @@ span.ds-switch {
 .ds-signin {
   display: inline-flex;
   align-items: center;
-  min-height: 36px;
+  min-height: 44px;
   padding: 0 14px;
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -400,6 +405,12 @@ span.ds-switch {
   text-decoration: none;
   white-space: nowrap;
   flex: 0 0 auto;
+}
+
+/* Signed out, Sign In follows the theme button. The bar's own gap is 6px
+   (2px on a phone), so this tops it up to --space-2 between the two. */
+.ds-bar:has(> .ds-theme) > .ds-signin {
+  margin-left: calc(var(--space-2, 8px) - var(--ds-bar-gap));
 }
 
 .ds-signin:hover {
@@ -487,7 +498,7 @@ span.ds-switch {
   align-items: center;
   gap: 10px;
   width: 100%;
-  min-height: 36px;
+  min-height: 44px;
   padding: 0 10px;
   border: 0;
   border-radius: 8px;
@@ -498,6 +509,12 @@ span.ds-switch {
   text-decoration: none;
   cursor: pointer;
   box-sizing: border-box;
+}
+
+/* A little air between rows, so a tap aimed at one is less likely to land on the
+   next. Labels and separators already space the groups. */
+.ds-mi + .ds-mi {
+  margin-top: var(--space-1, 4px);
 }
 
 .ds-mi:hover,
@@ -602,7 +619,7 @@ span.ds-switch {
 
 .ds-seg {
   display: flex;
-  gap: 2px;
+  gap: var(--space-1, 4px);
   padding: 3px;
   border-radius: 9px;
   background: var(--seg);
@@ -614,7 +631,7 @@ span.ds-switch {
   align-items: center;
   justify-content: center;
   gap: 5px;
-  height: 30px;
+  height: 44px;
   padding: 0 6px;
   border: 0;
   border-radius: 7px;
@@ -649,7 +666,7 @@ span.ds-switch {
  */
 @media (max-width: 640px) {
   .ds-bar:has(> .ds-theme) {
-    gap: 2px;
+    --ds-bar-gap: 2px;
     padding: 0 10px 0 14px;
   }
 
