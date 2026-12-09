@@ -19,6 +19,7 @@ import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 
 from . import store
+from .names import shown_name
 
 # Asked for beyond `want`, because the checks below remove some after the fact.
 SPARE = 3
@@ -333,7 +334,9 @@ def recommend(ask_structured, viewer_id, audience_ids, want=6, allow_rewatch=Fal
             profile = [dict(r, notes=None) for r in profile]
         people.append({
             "id": uid,
-            "label": who.get("name") or who.get("email") or "Someone",
+            # The shown name, never an address (#1207): it goes to the model
+            # and comes back on screen in the scores and the thin-input note.
+            "label": shown_name(who),
             "profile": profile,
         })
 

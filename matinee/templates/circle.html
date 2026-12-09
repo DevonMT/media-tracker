@@ -17,7 +17,7 @@
     {% for p in shared %}
     <div class="rowitem">
       {{ av.avatar(p) }}
-      <span class="grow"><strong>{{ p.name or p.email }}</strong>
+      <span class="grow"><strong>{{ p.shown }}</strong>
         <span class="meta">
           {% if p.visibility == 'open' %}
             can see your individual ratings
@@ -40,8 +40,7 @@
     {% for f in friends %}
     <form method="post" action="/circle/pick" class="rowitem">
       {{ av.avatar(f) }}
-      <span class="grow"><strong>{{ f.name or f.email }}</strong>
-        <span class="meta">{{ f.email }}</span></span>
+      <span class="grow"><strong>{{ f.shown }}</strong></span>
       <input type="hidden" name="id" value="{{ f.id }}">
       <select name="visibility" aria-label="How much">
         <option value="blend">count me only</option>
@@ -84,7 +83,7 @@
     {% for p in counted %}
     <div class="rowitem">
       {{ av.avatar(p) }}
-      <span class="grow"><strong>{{ p.name or p.email }}</strong>
+      <span class="grow"><strong>{{ p.shown }}</strong>
         <span class="meta">{{ p.reviews }} rated
           {%- if p.visibility == 'open' %} · you may read their ratings
           {%- else %} · counted only{% endif %}</span></span>

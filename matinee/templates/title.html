@@ -38,7 +38,7 @@
     <div class="rowlist">
       {% for r in others %}
       <div class="rowitem">
-        <span class="grow"><strong>{{ r.name or r.email }}</strong>
+        <span class="grow"><strong>{{ r.shown }}</strong>
           {% if r.notes %}<span class="meta">{{ r.notes }}</span>{% endif %}</span>
         <span class="chips"><span class="chip">{{ r.rating or '—' }}/5</span></span>
       </div>

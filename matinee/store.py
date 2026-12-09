@@ -12,6 +12,8 @@ import uuid
 import psycopg2
 from psycopg2.extras import RealDictCursor, Json
 
+from .names import own_name, shown_name
+
 
 def _dsn():
     return dict(
@@ -80,13 +82,35 @@ def profile_of(user_id):
     return q("SELECT icon, accent FROM profile WHERE user_id=%s", (user_id,), one=True)
 
 
+# ── saying who somebody is (#1207) ──────────────────────────────────────────
+#
+# The rule is in names.py. No query below that reads ANOTHER person selects
+# u.email at all, and test_names.py fails if one does. The address is read only
+# for the person asking (`person`, `person_by_email`), who already knows it.
+
+def _named(rows, key=None):
+    """Each row with its shown name, ordered by it. `key` puts rows first."""
+    out = [{**r, "shown": shown_name(r)} for r in rows]
+    out.sort(key=lambda r: ((key(r) if key else 0), r["shown"].lower()))
+    return out
+
+
 def person(user_id):
-    return q('SELECT id, email, name FROM "user" WHERE id=%s', (user_id,), one=True)
+    """The person asking. Their own address is fine to hold: it is theirs."""
+    return q('SELECT id, email, name, username FROM "user" WHERE id=%s', (user_id,), one=True)
 
 
 def person_by_email(email):
-    return q('SELECT id, email, name FROM "user" WHERE lower(email)=lower(%s)',
+    """Who the identity header names. Only ever the person asking."""
+    return q('SELECT id, email, name, username FROM "user" WHERE lower(email)=lower(%s)',
              (email,), one=True)
+
+
+def user_id_by_email(email):
+    """The account behind an address somebody typed, as an id and nothing more,
+    so sharing by address never puts that person's details in a row."""
+    row = q('SELECT id FROM "user" WHERE lower(email)=lower(%s)', (email,), one=True)
+    return row["id"] if row else None
 
 
 def circle(viewer_id):
@@ -101,19 +125,21 @@ def circle(viewer_id):
     """
     rows = q(
         """
-        SELECT u.id, u.name, u.email, s.visibility, p.icon, p.accent,
+        SELECT u.id, u.name, u.username, s.visibility, p.icon, p.accent,
                (SELECT count(*) FROM review r WHERE r.user_id = u.id) AS reviews
           FROM taste_share s
           JOIN "user" u ON u.id = s.owner_id
           LEFT JOIN profile p ON p.user_id = u.id
          WHERE s.viewer_id = %s
-         ORDER BY lower(coalesce(u.name, u.email))
         """, (viewer_id,))
-    me = person(viewer_id) or {"id": viewer_id, "name": None, "email": ""}
-    me = {**me, **(profile_of(viewer_id) or {})}
+    who = person(viewer_id) or {"id": viewer_id}
+    # Your own row carries no address either: `shown` already says who you are
+    # to you, and blend.py labels people for the model by `shown_name`.
+    me = {"id": viewer_id, "name": who.get("name"), "username": who.get("username"),
+          "shown": own_name(who), **(profile_of(viewer_id) or {})}
     mine = q("SELECT count(*) AS n FROM review WHERE user_id=%s", (viewer_id,), one=True)
     return [{**me, "visibility": "own", "reviews": mine["n"], "is_me": True}] + [
-        {**r, "is_me": False} for r in rows]
+        {**r, "is_me": False} for r in _named(rows)]
 
 
 def friends_not_yet_shared(owner_id):
@@ -128,17 +154,16 @@ def friends_not_yet_shared(owner_id):
     not a precondition for consent, and making it one would quietly turn
     friendship into a permission.
     """
-    return q(
+    return _named(q(
         """
-        SELECT u.id, u.name, u.email, p.icon, p.accent
+        SELECT u.id, u.name, u.username, p.icon, p.accent
           FROM friendship f
           JOIN "user" u ON u.id = CASE WHEN f.a_id = %s THEN f.b_id ELSE f.a_id END
           LEFT JOIN profile p ON p.user_id = u.id
          WHERE (f.a_id = %s OR f.b_id = %s)
            AND NOT EXISTS (SELECT 1 FROM taste_share s
                             WHERE s.owner_id = %s AND s.viewer_id = u.id)
-         ORDER BY lower(coalesce(u.name, u.email))
-        """, (owner_id, owner_id, owner_id, owner_id))
+        """, (owner_id, owner_id, owner_id, owner_id)))
 
 
 def parties(viewer_id):
@@ -171,14 +196,14 @@ def shared_by_me(owner_id):
     """Who you have let count your taste. One-way: this is not the same list as
     `circle`, and conflating them would mean you cannot plan a film for
     somebody without handing them your viewing history."""
-    return q(
+    return _named(q(
         """
-        SELECT u.id, u.name, u.email, s.visibility, s.created_at, p.icon, p.accent
+        SELECT u.id, u.name, u.username, s.visibility, s.created_at, p.icon, p.accent
           FROM taste_share s
           JOIN "user" u ON u.id = s.viewer_id
           LEFT JOIN profile p ON p.user_id = u.id
-         WHERE s.owner_id = %s ORDER BY lower(coalesce(u.name, u.email))
-        """, (owner_id,))
+         WHERE s.owner_id = %s
+        """, (owner_id,)))
 
 
 def share(owner_id, viewer_id, visibility="blend"):
@@ -262,17 +287,16 @@ def reviews_of(title_id, viewer_id):
     Filtered in SQL rather than in the template, so a future caller cannot
     forget: only your own, and people who set their sharing to 'open'.
     """
-    return q(
+    return _named(q(
         """
-        SELECT u.id, u.name, u.email, r.rating, r.liked, r.notes, r.source
+        SELECT u.id, u.name, u.username, r.rating, r.liked, r.notes, r.source
           FROM review r JOIN "user" u ON u.id = r.user_id
          WHERE r.title_id = %s
            AND (r.user_id = %s
                 OR EXISTS (SELECT 1 FROM taste_share s
                             WHERE s.owner_id = r.user_id AND s.viewer_id = %s
                               AND s.visibility = 'open'))
-         ORDER BY (r.user_id <> %s), lower(coalesce(u.name, u.email))
-        """, (title_id, viewer_id, viewer_id, viewer_id))
+        """, (title_id, viewer_id, viewer_id)), key=lambda r: r["id"] != viewer_id)
 
 
 def upsert_title(tmdb_id, kind, name, year, genres=None, runtime=None,

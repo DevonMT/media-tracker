@@ -613,15 +613,15 @@ async def do_share(request: Request):
     _check_origin(request)
     who = me(request)
     form = await request.form()
-    other = store.person_by_email((form.get("email") or "").strip())
+    other = store.user_id_by_email((form.get("email") or "").strip())
     if not other:
         return page(request, "circle.html", **_circle_ctx(request, who,
             "Nobody on devondoes.dev has that address. They need an account "
             "before you can share with them."))
-    if other["id"] == who["id"]:
+    if other == who["id"]:
         return page(request, "circle.html", **_circle_ctx(request, who,
             "Your own taste is always counted."))
-    store.share(who["id"], other["id"], form.get("visibility") or "blend")
+    store.share(who["id"], other, form.get("visibility") or "blend")
     return RedirectResponse("/circle", status_code=303)
 
 
