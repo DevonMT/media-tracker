@@ -86,17 +86,21 @@ def profile_of(user_id):
 #
 # The rule is in names.py. No query below that reads ANOTHER person selects
 # u.email at all, and test_names.py fails if one does. The address is read only
-# for the person asking (`person`, `person_by_email`), who already knows it.
+# for the person asking (`_asker`, `person_by_email`), who already knows it.
 
 def _named(rows, key=None):
-    """Each row with its shown name, ordered by it. `key` puts rows first."""
+    """Each row with its shown name, ordered by it. `key` puts rows first.
+    The id breaks ties, so two people called "somebody" keep their places
+    from one page load to the next."""
     out = [{**r, "shown": shown_name(r)} for r in rows]
-    out.sort(key=lambda r: ((key(r) if key else 0), r["shown"].lower()))
+    out.sort(key=lambda r: ((key(r) if key else 0), r["shown"].lower(), str(r["id"])))
     return out
 
 
-def person(user_id):
-    """The person asking. Their own address is fine to hold: it is theirs."""
+def _asker(user_id):
+    """The person asking, by their id. Their own address is fine to hold: it is
+    theirs. Never call this for anybody else: test_names.py fails if anything
+    but `circle` does."""
     return q('SELECT id, email, name, username FROM "user" WHERE id=%s', (user_id,), one=True)
 
 
@@ -132,7 +136,7 @@ def circle(viewer_id):
           LEFT JOIN profile p ON p.user_id = u.id
          WHERE s.viewer_id = %s
         """, (viewer_id,))
-    who = person(viewer_id) or {"id": viewer_id}
+    who = _asker(viewer_id) or {"id": viewer_id}
     # Your own row carries no address either: `shown` already says who you are
     # to you, and blend.py labels people for the model by `shown_name`.
     me = {"id": viewer_id, "name": who.get("name"), "username": who.get("username"),

@@ -220,7 +220,11 @@ async def do_recommend(request: Request):
                     saved=_kept(who["id"]),
                     note=exc.public_message())
 
+    # The asker is "You" on their own page. The model still gets their shown
+    # name, never an address (blend.py).
     labels = {p["id"]: p["label"] for p in out.get("people", [])}
+    if who["id"] in labels:
+        labels[who["id"]] = "You"
     return page(request, "recommend.html", who=who, circle=store.circle(who["id"]),
                 picks=out["picks"], note=out.get("note"), chosen=chosen,
                 labels=labels, rewatch=rewatch, parties=store.parties(who["id"]),

@@ -27,9 +27,14 @@ from matinee import blend, names, store  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATES = os.path.join(HERE, "templates")
 
-# The only store functions that may read "user".email: each is about the
-# person asking (the identity header), or turns a typed address into an id.
-READS_OWN_ADDRESS = {"person", "person_by_email", "user_id_by_email"}
+# The only functions that may read "user".email: each is about the person
+# asking (the identity header), or turns an address somebody typed into an id.
+READS_OWN_ADDRESS = {("store.py", "_asker"), ("store.py", "person_by_email"),
+                     ("store.py", "user_id_by_email"), ("migrate.py", "owner_id")}
+# A whole user row carries the address whatever the caller meant to use.
+WHOLE_USER_ROW = re.compile(r'\bu\.\*|"user"\.\*|SELECT\s+\*\s+FROM\s+"user"', re.I)
+# Template lists whose rows are people: none may be printed whole.
+PEOPLE_LISTS = {"shared", "friends", "counted", "circle", "others", "reviews"}
 # The ones that read other people, and so must use the shown name.
 READS_OTHERS = {"circle", "friends_not_yet_shared", "shared_by_me", "reviews_of"}
 
@@ -63,21 +68,49 @@ def _functions(path):
             for n in ast.parse(src).body if isinstance(n, ast.FunctionDef)}
 
 
+def _strings_by_function(path):
+    """(top-level function name or "<module>", string) for every string in a file."""
+    tree = ast.parse(open(path, encoding="utf-8").read())
+    for node in tree.body:
+        owner = node.name if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else "<module>"
+        for c in ast.walk(node):
+            if isinstance(c, ast.Constant) and isinstance(c.value, str):
+                yield owner, c.value
+
+
+def _app_sources():
+    return sorted(f for f in os.listdir(HERE)
+                  if f.endswith(".py") and not f.startswith("test_"))
+
+
 class TheSource(unittest.TestCase):
     def test_only_the_askers_own_lookups_read_an_address(self):
-        fns = _functions(os.path.join(HERE, "store.py"))
-        for name, body in fns.items():
-            sql = " ".join(c.value for c in ast.walk(ast.parse(body))
-                           if isinstance(c, ast.Constant) and isinstance(c.value, str))
-            if re.search(r"\bemail\b", sql, re.I) and name not in READS_OWN_ADDRESS:
-                self.fail("store.%s reads an address. Another person is shown by "
-                          "name or username (names.py), never their email." % name)
+        for fname in _app_sources():
+            for owner, text in _strings_by_function(os.path.join(HERE, fname)):
+                if WHOLE_USER_ROW.search(text):
+                    self.fail("%s %s reads a whole user row, address and all: %r"
+                              % (fname, owner, text[:80]))
+                if (re.search(r"\bselect\b", text, re.I) and re.search(r"\bemail\b", text, re.I)
+                        and (fname, owner) not in READS_OWN_ADDRESS):
+                    self.fail("%s %s reads an address. Another person is shown by "
+                              "name or username (names.py), never their email." % (fname, owner))
 
     def test_the_people_queries_read_name_and_username(self):
         fns = _functions(os.path.join(HERE, "store.py"))
         for name in READS_OTHERS:
             self.assertIn("u.username", fns[name], name)
             self.assertNotIn("u.email", fns[name], name)
+
+    def test_only_circle_looks_up_the_asker(self):
+        fns = _functions(os.path.join(HERE, "store.py"))
+        users = [n for n, body in fns.items() if n != "_asker" and "_asker(" in body]
+        self.assertEqual(users, ["circle"])
+        for fname in _app_sources():
+            if fname == "store.py":
+                continue
+            text = open(os.path.join(HERE, fname), encoding="utf-8").read()
+            self.assertFalse("_asker" in text or "store.person(" in text,
+                             "%s looks somebody up by id with their address" % fname)
 
     def test_no_template_prints_an_address(self):
         expr = re.compile(r"({{.*?}}|{%.*?%})", re.S)
@@ -87,6 +120,19 @@ class TheSource(unittest.TestCase):
                 if re.search(r"email", m.group(0), re.I):
                     self.fail("%s prints an address: %s. Show people by `shown` "
                               "(names.shown_name)." % (fname, m.group(0)))
+
+    def test_no_template_prints_a_whole_person(self):
+        """`{{ p }}` or `{{ p | tojson }}` prints every column a row has."""
+        for fname in sorted(os.listdir(TEMPLATES)):
+            text = open(os.path.join(TEMPLATES, fname), encoding="utf-8").read()
+            rows = set(re.findall(r"{%-?\s*for\s+(\w+)\s+in\s+(\w+)", text))
+            people = {var for var, lst in rows if lst in PEOPLE_LISTS}
+            for m in re.finditer(r"{{-?\s*(\w+)\s*(\|[^}]*)?-?}}", text):
+                if m.group(1) in people:
+                    self.fail("%s prints a whole person: %s" % (fname, m.group(0)))
+            for m in re.finditer(r"{{-?\s*(\w+)(\.\w+)*\s*\|\s*tojson", text):
+                self.fail("%s prints a whole row as JSON: %s. Build the dict "
+                          "with the fields it needs." % (fname, m.group(0)))
 
 
 # ── a fake database that hands back addresses anyway ────────────────────────
@@ -113,7 +159,7 @@ def _people(**extra):
 def fake_q(sql, args=(), one=False):
     s = " ".join(sql.split())
     if 'FROM "user" WHERE lower(email)' in s and s.startswith("SELECT id FROM"):
-        out = {"id": "pal"}
+        out = None if args and args[0] == "nobody@example.com" else {"id": "pal"}
     elif 'FROM "user" WHERE' in s:
         out = dict(ME)
     elif "FROM profile WHERE user_id" in s:
@@ -195,6 +241,30 @@ class ThePages(unittest.TestCase):
         self.assertEqual({p["shown"] for p in store.friends_not_yet_shared("me")},
                          {"Amy", "zed", "somebody"})
 
+    def test_an_address_with_no_account_says_so_without_echoing_it(self):
+        r = client().post("/circle", headers=HEADERS,
+                          data={"email": "nobody@example.com", "visibility": "blend"})
+        self.assertEqual(r.status_code, 200)
+        self.assert_nobodys_address(r.text)
+        self.assertIn("Nobody on devondoes.dev has that address", r.text)
+
+    def test_recommend_results_name_people_and_call_you_you(self):
+        from matinee import app
+        out = {"note": None,
+               "people": [{"id": "me", "label": "Dev"}, {"id": "pal", "label": "somebody"},
+                          {"id": "zed", "label": "zed"}],
+               "picks": [{"name": "Arrival", "year": 2016, "kind": "movie", "overview": "",
+                          "reason": "Slow and strange.", "where": [], "floor": 60,
+                          "floor_user": "pal", "scores": {"me": 80, "pal": 60, "zed": 70}}]}
+        mock.patch.object(app.blend, "recommend", return_value=out).start()
+        r = client().post("/recommend", headers=HEADERS, data={"who": ["me", "pal", "zed"]})
+        self.assertEqual(r.status_code, 200)
+        self.assert_nobodys_address(r.text)
+        text = " ".join(r.text.split())
+        self.assertIn("weakest fit: somebody · 60", text)
+        self.assertIn("You 80", text)
+        self.assertIn("zed 70", text)
+
     def test_sharing_by_address_reads_only_an_id(self):
         r = client().post("/circle", headers=HEADERS,
                           data={"email": "pal@example.com", "visibility": "blend"},
@@ -227,6 +297,24 @@ class ThePrompt(unittest.TestCase):
         self.assertNotIn("@example.com", out.get("note") or "")
         self.assertEqual([p["label"] for p in out["people"]],
                          ["Dev", "somebody", "somebody", "zed", "Amy"])
+        # Everyone here has fewer than five ratings, so all are in the note.
+        self.assertTrue(out["note"].startswith(
+            "You and somebody and somebody and zed and Amy have only a few"), out["note"])
+
+    def test_the_note_about_one_nameless_person(self):
+        self.addCleanup(mock.patch.stopall)
+        st = mock.patch.object(blend, "store").start()
+        st.circle.return_value = [{**ME, "is_me": True}, {**PEOPLE[0], "is_me": False}]
+        st.taste_profile.side_effect = lambda uid: [] if uid == "pal" else [{
+            "name": "T%d" % i, "year": 2000, "kind": "movie", "genres": [], "rating": 4,
+            "notes": None} for i in range(6)]
+        st.rules_for.return_value = []
+        st.seen_by.return_value = set()
+        st.platforms.return_value = []
+        st.saved.return_value = []
+        out = blend.recommend(lambda p, s: {"picks": []}, "me", ["me", "pal"])
+        self.assertEqual(out["note"], "Somebody has only a few titles rated, so the "
+                                      "score is a guess more than a read.")
 
 
 if __name__ == "__main__":

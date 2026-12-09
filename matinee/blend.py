@@ -19,7 +19,7 @@ import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 
 from . import store
-from .names import shown_name
+from .names import UNNAMED, shown_name
 
 # Asked for beyond `want`, because the checks below remove some after the fact.
 SPARE = 3
@@ -344,7 +344,10 @@ def recommend(ask_structured, viewer_id, audience_ids, want=6, allow_rewatch=Fal
     seen = store.seen_by(audience_ids)
     plats = [p["name"] for p in store.platforms(active_only=True)]
 
-    thin = [p["label"] for p in people if len(p["profile"]) < 5]
+    # The note is for the asker, who is "you" in it. "you" and "somebody"
+    # take a capital when they open the sentence; a username keeps its own.
+    thin = ["you" if p["id"] == viewer_id else p["label"]
+            for p in people if len(p["profile"]) < 5]
 
     prompt = build_prompt(people, rules, seen, plats, want + SPARE, allow_rewatch)
     got = ask_structured(prompt, SCHEMA)
@@ -360,8 +363,12 @@ def recommend(ask_structured, viewer_id, audience_ids, want=6, allow_rewatch=Fal
     if thin:
         # Said rather than blocked. A floor score is only as good as its weakest
         # input, and hiding that the input is thin is worse than showing it.
-        note = ("%s %s only a few titles rated, so their score is a guess more "
-                "than a read." % (" and ".join(thin), "has" if len(thin) == 1 else "have"))
+        who = " and ".join(thin)
+        if thin[0] in ("you", UNNAMED):
+            who = who[0].upper() + who[1:]
+        verb = "has" if len(thin) == 1 and thin[0] != "you" else "have"
+        note = ("%s %s only a few titles rated, so the score is a guess more "
+                "than a read." % (who, verb))
     return {"picks": picks, "note": note, "people": people}
 
 

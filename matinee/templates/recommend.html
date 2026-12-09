@@ -83,11 +83,11 @@
     {% if p.scores %}
     <div class="scores">
       <span class="floor" title="The lowest score in the group">
-        weakest fit: {{ labels.get(p.floor_user, 'someone') }} · {{ p.floor }}
+        weakest fit: {{ labels.get(p.floor_user, 'somebody') }} · {{ p.floor }}
       </span>
       {% for uid, s in p.scores.items() %}
         {% if uid != p.floor_user %}
-          <span class="score">{{ labels.get(uid, 'someone') }} {{ s }}</span>
+          <span class="score">{{ labels.get(uid, 'somebody') }} {{ s }}</span>
         {% endif %}
       {% endfor %}
     </div>
