@@ -13,6 +13,7 @@ The recipe on the mini, from a folder holding matinee/, db.py, ai.py and tmdb.py
     docker run -d --rm --name pgmt --network none -e POSTGRES_PASSWORD=x \\
       -e POSTGRES_DB=matinee_ck postgres:16-alpine
     docker run --rm --network container:pgmt -v "$PWD:/work" -w /work \\
+      -v ~/platform/src/approles.ts:/approles.ts:ro -e APPROLES_TS=/approles.ts \\
       -e ADMIN_DSN='host=localhost user=postgres password=x dbname=matinee_ck' \\
       movie-tracker-movie python -m matinee.check_role
     docker stop pgmt
@@ -78,6 +79,52 @@ def code_of(fn):
         return e.pgcode or "?"
 
 
+def quoted(s):
+    return re.findall(r"'([^']+)'", s or "")
+
+
+def platform_matinee(path):
+    """The platform's MATINEE list (approles.ts) as {(table, privilege, column or None)}."""
+    with open(path) as fh:
+        src = fh.read()
+    m = re.search(r"export const MATINEE: Grant\[\] = \[(.*?)\n\];", src, re.S)
+    if not m:
+        raise ValueError("no MATINEE list in " + path)
+    body, want, seen = m.group(1), set(), 0
+    for tables, privs in re.findall(
+            r"\.\.\.\[([^\]]*)\]\s*\.map\(\(table\): Grant => \(\{ table, privileges: \[([^\]]*)\] \}\)\)", body):
+        seen += 1
+        want |= {(t, p, None) for t in quoted(tables) for p in quoted(privs)}
+    entries = re.findall(r"\{ table: '([^']+)', privileges: \[([^\]]*)\](?:, columns: \[([^\]]*)\])? \}", body)
+    seen += len(entries)
+    for t, privs, cols in entries:
+        want |= {(t, p, c) for p in quoted(privs) for c in (quoted(cols) or [None])}
+    if seen != body.count("{ table"):   # an entry in a shape this parser doesn't know
+        raise ValueError("couldn't read every MATINEE entry in " + path)
+    return want
+
+
+def held(a, role):
+    """What the role holds on public's tables, from the catalog: {(table, privilege, column or None)}."""
+    a.execute("""SELECT c.relname, x.privilege_type, NULL FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace,
+                        aclexplode(c.relacl) x WHERE n.nspname = 'public' AND x.grantee = %s::regrole
+                 UNION SELECT c.relname, x.privilege_type, t.attname FROM pg_attribute t JOIN pg_class c ON c.oid = t.attrelid
+                        JOIN pg_namespace n ON n.oid = c.relnamespace, aclexplode(t.attacl) x
+                  WHERE n.nspname = 'public' AND x.grantee = %s::regrole""", (role, role))
+    return set(a.fetchall())
+
+
+def compare_with_platform(a, role):
+    """GRANTS is a copy of the platform's MATINEE: with APPROLES_TS naming approles.ts, they must match exactly."""
+    path = os.environ.get("APPROLES_TS", "")
+    if not path:
+        print("  SKIP  compare with the platform's grants (set APPROLES_TS to approles.ts)")
+        return
+    want, got = platform_matinee(path), held(a, role)
+    check("GRANTS matches the platform's MATINEE list", want == got,
+          "only here: %s, only the platform's: %s" % (sorted(got - want, key=str), sorted(want - got, key=str)))
+
+
 def main():
     admin = psycopg2.connect(ADMIN_DSN)
     admin.autocommit = True
@@ -94,6 +141,7 @@ def main():
     a.execute("REVOKE CREATE ON SCHEMA public FROM PUBLIC")
     a.execute("CREATE ROLE %s LOGIN PASSWORD %%s NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT" % role, (password,))
     a.execute(GRANTS.format(db=db, role=role))
+    compare_with_platform(a, role)
     a.execute("""INSERT INTO "user" (id, email, name, username) VALUES
                    ('me','me@x.test','Me',NULL), ('pal','pal@x.test','Pal','pal'), ('far','far@x.test',NULL,'far')""")
     a.execute("INSERT INTO friendship VALUES ('me','pal')")
