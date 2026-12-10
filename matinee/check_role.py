@@ -9,7 +9,7 @@ matinee_ck_<random> there, drops it at the end. The platform's real grant step
 is proved on a copy of production by devondoes' check-migration; this proves
 the grant list is enough for the app, by running the app's own functions.
 
-The recipe on the mini (finances' CLAUDE.md has the same one):
+The recipe on the mini, from a folder holding matinee/, db.py, ai.py and tmdb.py:
     docker run -d --rm --name pgmt --network none -e POSTGRES_PASSWORD=x \\
       -e POSTGRES_DB=matinee_ck postgres:16-alpine
     docker run --rm --network container:pgmt -v "$PWD:/work" -w /work \\
