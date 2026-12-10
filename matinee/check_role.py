@@ -1,0 +1,202 @@
+"""Matinee as its own Postgres role (#1284): every query store.py makes, run
+as a role holding only what the platform grants Matinee.
+
+    python -m matinee.check_role
+
+Throwaway Postgres only. It needs ADMIN_DSN (a superuser on a database it may
+fill and empty, which must be named matinee_ck*) and makes a LOGIN role
+matinee_ck_<random> there, drops it at the end. The platform's real grant step
+is proved on a copy of production by devondoes' check-migration; this proves
+the grant list is enough for the app, by running the app's own functions.
+
+The recipe on the mini (finances' CLAUDE.md has the same one):
+    docker run -d --rm --name pgmt --network none -e POSTGRES_PASSWORD=x \\
+      -e POSTGRES_DB=matinee_ck postgres:16-alpine
+    docker run --rm --network container:pgmt -v "$PWD:/work" -w /work \\
+      -e ADMIN_DSN='host=localhost user=postgres password=x dbname=matinee_ck' \\
+      movie-tracker-movie python -m matinee.check_role
+    docker stop pgmt
+"""
+import os
+import re
+import secrets
+import sys
+
+import psycopg2
+
+ADMIN_DSN = os.environ.get("ADMIN_DSN", "")
+if not re.search(r"\bdbname=matinee_ck\w*\b", ADMIN_DSN):
+    sys.exit("refusing: ADMIN_DSN must name a throwaway database called matinee_ck*")
+
+HERE = os.path.dirname(__file__)
+
+# The platform tables Matinee reads, reduced to the columns it reads. The
+# platform owns them in production; here the superuser does, as there.
+PLATFORM_STUBS = """
+CREATE TABLE "user" (id text PRIMARY KEY, email text NOT NULL, name text, username text,
+  image text, "emailVerified" boolean NOT NULL DEFAULT false);
+CREATE TABLE session (id text PRIMARY KEY, token text NOT NULL, "userId" text REFERENCES "user"(id));
+CREATE TABLE account (id text PRIMARY KEY, "userId" text, password text);
+CREATE TABLE verification (id text PRIMARY KEY, identifier text, value text);
+CREATE TABLE "twoFactor" (id text PRIMARY KEY, secret text, "userId" text);
+CREATE TABLE access_grant (id text PRIMARY KEY, subject_id text, app_id text);
+CREATE TABLE friendship (a_id text, b_id text, PRIMARY KEY (a_id, b_id), CHECK (a_id < b_id));
+CREATE TABLE party (id text PRIMARY KEY, name text NOT NULL, icon text, kind text NOT NULL DEFAULT 'party');
+CREATE TABLE party_member (party_id text REFERENCES party(id) ON DELETE CASCADE, user_id text,
+  role text NOT NULL DEFAULT 'member', PRIMARY KEY (party_id, user_id));
+CREATE TABLE profile (user_id text PRIMARY KEY, icon text, accent text);
+"""
+
+# What the platform's boot grants Matinee (devondoes platform/src/approles.ts,
+# MATINEE). A copy: change both together.
+GRANTS = """
+GRANT CONNECT ON DATABASE {db} TO {role};
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+  public.title, public.review, public.taste_share, public.taste_rule,
+  public.title_dismissed, public.watch_platform, public.suggestion, public.matinee_setting
+  TO {role};
+GRANT SELECT ON TABLE public."user", public.friendship, public.party, public.party_member, public.profile TO {role};
+"""
+
+failed = 0
+
+
+def check(label, ok, detail=""):
+    global failed
+    print(("  PASS  " if ok else "  FAIL  ") + label + ("" if ok or not detail else "  (" + str(detail) + ")"))
+    if not ok:
+        failed += 1
+
+
+def code_of(fn):
+    try:
+        fn()
+        return "ok"
+    except psycopg2.Error as e:
+        return e.pgcode or "?"
+
+
+def main():
+    admin = psycopg2.connect(ADMIN_DSN)
+    admin.autocommit = True
+    a = admin.cursor()
+    db = admin.get_dsn_parameters()["dbname"]
+    role = "matinee_ck_" + secrets.token_hex(4)
+    password = secrets.token_urlsafe(24)
+    a.execute("SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public'")
+    if a.fetchone()[0]:
+        sys.exit("refusing: the database is not empty")
+    a.execute(PLATFORM_STUBS)
+    with open(os.path.join(HERE, "schema.sql")) as fh:
+        a.execute(fh.read())
+    a.execute("REVOKE CREATE ON SCHEMA public FROM PUBLIC")
+    a.execute("CREATE ROLE %s LOGIN PASSWORD %%s NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT" % role, (password,))
+    a.execute(GRANTS.format(db=db, role=role))
+    a.execute("""INSERT INTO "user" (id, email, name, username) VALUES
+                   ('me','me@x.test','Me',NULL), ('pal','pal@x.test','Pal','pal'), ('far','far@x.test',NULL,'far')""")
+    a.execute("INSERT INTO friendship VALUES ('me','pal')")
+    a.execute("INSERT INTO party (id, name, kind) VALUES ('p1','Sofa','party')")
+    a.execute("INSERT INTO party_member VALUES ('p1','me','steward'), ('p1','pal','member')")
+    a.execute("INSERT INTO profile VALUES ('me','🎬','#123456')")
+
+    # From here on, store.py connects as the role and nothing else.
+    params = admin.get_dsn_parameters()
+    os.environ.update(PGHOST=params.get("host", "localhost"), PGPORT=params.get("port", "5432"),
+                      MATINEE_DB=db, PGUSER=role, PGPASSWORD=password)
+    from matinee import store, repair  # noqa: F401  (repair's queries are store.q/x)
+
+    who = store.q("SELECT current_user AS u, (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AS s", one=True)
+    check("store.py connects as the check's role, no superuser", who == {"u": role, "s": False}, who)
+
+    calls = [
+        ("profile_of", lambda: store.profile_of("me")),
+        ("person_by_email", lambda: store.person_by_email("ME@x.test")),
+        ("user_id_by_email", lambda: store.user_id_by_email("pal@x.test")),
+        ("share", lambda: store.share("pal", "me", "open")),
+        ("share (update)", lambda: store.share("pal", "me", "open")),
+        ("circle", lambda: store.circle("me")),
+        ("friends_not_yet_shared", lambda: store.friends_not_yet_shared("me")),
+        ("parties", lambda: store.parties("me")),
+        ("shared_by_me", lambda: store.shared_by_me("pal")),
+        ("may_read", lambda: store.may_read("me", "pal")),
+        ("upsert_title (tmdb)", lambda: store.upsert_title(14160, "movie", "Up", 2009, ["Animation"], 96, "A house.", "/p.jpg")),
+        ("upsert_title (again)", lambda: store.upsert_title(14160, "movie", "Up", 2009)),
+        ("upsert_title (local)", lambda: store.upsert_title(None, "show", "Home Video", 1998)),
+        ("title_by_name", lambda: store.title_by_name("Up", 2009)),
+        ("ensure_review", lambda: store.ensure_review("me", store.title_by_name("Up"))),
+        ("set_review", lambda: store.set_review("me", store.title_by_name("Up"), 5, True, "Balloons.")),
+        ("set_review (pal)", lambda: store.set_review("pal", store.title_by_name("Up"), 4)),
+        ("reviewed_tmdb_ids", lambda: store.reviewed_tmdb_ids("me", [14160, 1])),
+        ("library", lambda: store.library("me")),
+        ("library (search)", lambda: store.library("me", "Up")),
+        ("title", lambda: store.title(store.title_by_name("Up"))),
+        ("reviews_of", lambda: store.reviews_of(store.title_by_name("Up"), "me")),
+        ("add_rule", lambda: store.add_rule("me", "never_genre", "Horror")),
+        ("rules", lambda: store.rules("me")),
+        ("rules_for", lambda: store.rules_for(["me", "pal"])),
+        ("drop_rule", lambda: store.drop_rule("me", "never_genre", "Horror")),
+        ("dismiss", lambda: store.dismiss("me", store.title_by_name("Home Video"), "seen it")),
+        ("seen_by", lambda: store.seen_by(["me"])),
+        ("seen_tmdb_ids", lambda: store.seen_tmdb_ids("me")),
+        ("undismiss", lambda: store.undismiss("me", store.title_by_name("Home Video"))),
+        ("set_platform", lambda: store.set_platform("Netflix", True, 15.49, False)),
+        ("set_platform (update)", lambda: store.set_platform("Netflix", False, 15.49, True)),
+        ("platforms", lambda: store.platforms()),
+        ("platforms (active)", lambda: store.platforms(True)),
+        ("save_suggestion", lambda: store.save_suggestion(
+            {"name": "Coco", "year": 2017, "kind": "movie", "floor": 4.0, "scores": {"me": 4.5}},
+            ["me", "pal"], "pal", "me")),
+        ("saved", lambda: store.saved("me")),
+        ("suggestion", lambda: store.suggestion(store.saved("me")[0]["id"], "me")),
+        ("mark_watched", lambda: store.mark_watched(store.saved("me")[0]["id"], "me", store.title_by_name("Up"))),
+        ("drop_suggestion", lambda: store.drop_suggestion("none", "me")),
+        ("seed_titles", lambda: store.seed_titles("me")),
+        ("taste_profile", lambda: store.taste_profile("me")),
+        ("count in app.py", lambda: store.q("SELECT count(*) AS n FROM review WHERE title_id=%s", (store.title_by_name("Up"),), one=True)),
+        ("merge_titles", lambda: store.merge_titles(store.title_by_name("Up"), store.upsert_title(None, "movie", "Up (dup)", 2009))),
+        ("clear_review", lambda: store.clear_review("pal", store.title_by_name("Up"))),
+        ("unshare", lambda: store.unshare("pal", "me")),
+        ("matinee_setting", lambda: store.x(
+            "INSERT INTO matinee_setting (user_id, key, value) VALUES ('me','k','v') "
+            "ON CONFLICT (user_id, key) DO UPDATE SET value = EXCLUDED.value")),
+    ]
+    for label, fn in calls:
+        got = code_of(fn)
+        check("as the role: " + label, got == "ok", got)
+
+    # Every store function was called above, so a new one shows up here.
+    called = {label.split(" ")[0] for label, _ in calls}
+    public = {n for n in dir(store) if callable(getattr(store, n)) and not n.startswith("_")
+              and getattr(getattr(store, n), "__module__", "") == "matinee.store"}
+    missing = sorted(public - called - {"conn", "q", "x", "new_id"})
+    check("every store.py function is called", not missing, missing)
+
+    # And what it must not reach.
+    denied = {
+        "read session": lambda: store.q("SELECT token FROM session"),
+        "read account": lambda: store.q("SELECT password FROM account"),
+        "read verification": lambda: store.q("SELECT value FROM verification"),
+        "read twoFactor": lambda: store.q('SELECT secret FROM "twoFactor"'),
+        "read access_grant": lambda: store.q("SELECT * FROM access_grant"),
+        "write user": lambda: store.x("UPDATE \"user\" SET name = 'x' WHERE id = 'me'"),
+        "write party_member": lambda: store.x("DELETE FROM party_member"),
+        "make a table in public": lambda: store.x("CREATE TABLE public.planted (x int)"),
+        "make a function in public": lambda: store.x(
+            "CREATE FUNCTION public.lower(varchar) RETURNS text LANGUAGE sql AS 'SELECT 1::text'"),
+        "make a schema": lambda: store.x("CREATE SCHEMA planted"),
+        "change its own tables' shape": lambda: store.x("ALTER TABLE title ADD COLUMN planted int"),
+        "add a trigger to its tables": lambda: store.x(
+            "CREATE TRIGGER t AFTER INSERT ON review FOR EACH ROW EXECUTE FUNCTION suppress_redundant_updates_trigger()"),
+    }
+    for label, fn in denied.items():
+        got = code_of(fn)
+        check("as the role, refused: " + label, got == "42501", got)
+
+    store.conn().close()
+    a.execute("DROP OWNED BY %s; DROP ROLE %s" % (role, role))
+    print("\n  %d FAILED" % failed if failed else "\n  all passed")
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()
