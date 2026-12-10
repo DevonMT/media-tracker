@@ -55,7 +55,9 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
   public.title, public.review, public.taste_share, public.taste_rule,
   public.title_dismissed, public.watch_platform, public.suggestion, public.matinee_setting
   TO {role};
-GRANT SELECT ON TABLE public."user", public.friendship, public.party, public.party_member, public.profile TO {role};
+GRANT SELECT (id, email, name, username) ON TABLE public."user" TO {role};
+GRANT SELECT ON TABLE public.friendship, public.party, public.party_member, public.profile TO {role};
+REVOKE CONNECT, TEMP ON DATABASE {db} FROM PUBLIC;
 """
 
 failed = 0
@@ -178,6 +180,8 @@ def main():
         "read verification": lambda: store.q("SELECT value FROM verification"),
         "read twoFactor": lambda: store.q('SELECT secret FROM "twoFactor"'),
         "read access_grant": lambda: store.q("SELECT * FROM access_grant"),
+        "read a user's other columns": lambda: store.q('SELECT * FROM "user"'),
+        "make a temp table": lambda: store.x("CREATE TEMP TABLE planted (x int)"),
         "write user": lambda: store.x("UPDATE \"user\" SET name = 'x' WHERE id = 'me'"),
         "write party_member": lambda: store.x("DELETE FROM party_member"),
         "make a table in public": lambda: store.x("CREATE TABLE public.planted (x int)"),
