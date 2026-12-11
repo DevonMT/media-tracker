@@ -228,7 +228,7 @@ def main():
         "read verification": lambda: store.q("SELECT value FROM verification"),
         "read twoFactor": lambda: store.q('SELECT secret FROM "twoFactor"'),
         "read access_grant": lambda: store.q("SELECT * FROM access_grant"),
-        "read a user's other columns": lambda: store.q('SELECT * FROM "user"'),
+        "read a user's other columns": lambda: store.q('SELECT image, "emailVerified" FROM "user"'),
         "make a temp table": lambda: store.x("CREATE TEMP TABLE planted (x int)"),
         "write user": lambda: store.x("UPDATE \"user\" SET name = 'x' WHERE id = 'me'"),
         "write party_member": lambda: store.x("DELETE FROM party_member"),

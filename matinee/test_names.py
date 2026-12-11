@@ -31,6 +31,9 @@ TEMPLATES = os.path.join(HERE, "templates")
 # asking (the identity header), or turns an address somebody typed into an id.
 READS_OWN_ADDRESS = {("store.py", "_asker"), ("store.py", "person_by_email"),
                      ("store.py", "user_id_by_email"), ("migrate.py", "owner_id")}
+# check_role.py's GRANTS copies the platform's column grant on "user" (approles.ts MATINEE, #1284),
+# which names email so the lookups above can run as Matinee's role. It grants; it reads nothing.
+GRANTS_AN_ADDRESS = {("check_role.py", "<module>")}
 # A whole user row carries the address whatever the caller meant to use.
 WHOLE_USER_ROW = re.compile(r'\bu\.\*|"user"\.\*|SELECT\s+\*\s+FROM\s+"user"', re.I)
 # Template lists whose rows are people: none may be printed whole.
@@ -91,7 +94,7 @@ class TheSource(unittest.TestCase):
                     self.fail("%s %s reads a whole user row, address and all: %r"
                               % (fname, owner, text[:80]))
                 if (re.search(r"\bselect\b", text, re.I) and re.search(r"\bemail\b", text, re.I)
-                        and (fname, owner) not in READS_OWN_ADDRESS):
+                        and (fname, owner) not in READS_OWN_ADDRESS | GRANTS_AN_ADDRESS):
                     self.fail("%s %s reads an address. Another person is shown by "
                               "name or username (names.py), never their email." % (fname, owner))
 
