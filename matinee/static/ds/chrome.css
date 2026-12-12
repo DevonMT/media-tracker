@@ -674,6 +674,21 @@ span.ds-switch {
     display: none;
   }
 
+  /* With the wordmark gone the mark is a 26px emblem: keep it a 44px target. */
+  .ds-bar:has(> .ds-theme) .ds-mark {
+    box-sizing: border-box;
+    min-width: 44px;
+    justify-content: center;
+  }
+
+  /*
+   * The 10px the target gained comes out of its margins, so the emblem and
+   * everything after it stay where they were and the app's name keeps its room.
+   */
+  .ds-bar[data-app]:has(> .ds-theme) .ds-mark {
+    margin: 0 -5px;
+  }
+
   .ds-bar:has(> .ds-theme) .ds-switch {
     padding: 0 6px;
   }
