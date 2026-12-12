@@ -674,6 +674,12 @@ span.ds-switch {
     display: none;
   }
 
+  /* With the wordmark gone the mark is a 26px emblem: keep it a 44px target. */
+  .ds-bar:has(> .ds-theme) .ds-mark {
+    min-width: 44px;
+    justify-content: center;
+  }
+
   .ds-bar:has(> .ds-theme) .ds-switch {
     padding: 0 6px;
   }
