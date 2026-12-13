@@ -21,6 +21,7 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
 import sys
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
@@ -347,7 +348,8 @@ def _title_for(s):
         return store.upsert_title(
             hit["tmdb_id"], hit["type"], hit["title"], hit["year"],
             hit["genre"].split("/") if hit.get("genre") else [],
-            None, hit.get("overview") or s["overview"], None)
+            # TMDB's overview or none: the pick's own came from a form.
+            None, hit.get("overview") or None, None)
     return store.upsert_title(None, kind, s["name"], s["year"], [], None,
                               s["overview"], None)
 
@@ -422,15 +424,58 @@ def add_form(request: Request, q: str | None = None):
     return page(request, "add.html", who=who, q=q or "", hits=hits, note=None)
 
 
+def _tmdb_title(tmdb_id, kind):
+    """The library row for a TMDB id, or None when TMDB has no such title.
+
+    A title is one row shared by everyone who has it, so what it says comes
+    from TMDB, asked here by id. The Add form used to carry the name, year,
+    genres and overview in hidden fields and the server wrote down whatever
+    came back, so any member could rename a film for everybody (#1375). A row
+    that already exists is returned as it is, without asking TMDB at all.
+
+    The kind still comes from the form, because TMDB numbers films and shows
+    separately and the id alone doesn't say which.
+    """
+    tid = store.title_by_tmdb(tmdb_id)
+    if tid:
+        return tid
+    d = tmdb.fetch_details(tmdb_id, kind)
+    if not d or not d.get("title"):
+        return None
+    return store.upsert_title(
+        tmdb_id, kind, d["title"], d.get("year"),
+        d["genre"].split("/") if d.get("genre") else [],
+        None, d.get("overview") or None, None)
+
+
 @app.post("/add")
 async def add(request: Request):
     _check_origin(request)
     who = me(request)
     form = await request.form()
-    tid = store.upsert_title(
-        _int(form.get("tmdb_id")), form.get("kind") or "movie", form["name"],
-        _int(form.get("year")), (form.get("genres") or "").split(",") if form.get("genres") else [],
-        _int(form.get("runtime")), form.get("overview") or None, form.get("poster") or None)
+    kind = "show" if form.get("kind") in ("show", "tv") else "movie"
+    if (form.get("tmdb_id") or "").strip():
+        tmdb_id = _int(form.get("tmdb_id"))
+        if not tmdb_id or not 0 < tmdb_id < 2 ** 31:
+            raise HTTPException(status_code=400, detail="That isn't a TMDB id.")
+        try:
+            tid = await run_in_threadpool(_tmdb_title, tmdb_id, kind)
+        except Exception as exc:  # noqa: BLE001
+            print("matinee: TMDB details for %s failed: %s" % (tmdb_id, exc),
+                  file=sys.stderr, flush=True)
+            tid = None
+        if not tid:
+            return page(request, "add.html", who=who, q="", hits=[],
+                        note="Matinee couldn't get that title from TMDB. "
+                             "Try again in a minute, or add it by hand.")
+    else:
+        # A title TMDB doesn't have: the name is all there is, so it is the
+        # person's to give. It can only make a row or land on the local row
+        # of the same name and year, and it changes nothing on that one.
+        name = (form.get("name") or "").strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="A title needs a name.")
+        tid = store.upsert_title(None, kind, name, _int(form.get("year")))
     rating = _rating(form.get("rating"))
     if rating is not None:
         # Liked follows the score. It was always True here, so adding a film
@@ -459,6 +504,31 @@ def _row(value):
     except (TypeError, ValueError):
         return {}
     return row if isinstance(row, dict) else {}
+
+
+# A matched row goes to the browser and comes back ticked, and what comes back
+# is written to a title everyone shares. So the preview signs each row and the
+# confirm files only rows whose fields are still the ones TMDB gave (#1375).
+# Keyed off the gateway token so every worker agrees. Without one (a dev run)
+# the key lasts as long as the process.
+_ROW_KEY = hmac.new((GATEWAY_TOKEN or secrets.token_hex(32)).encode(),
+                    b"matinee import row v1", hashlib.sha256).digest()
+
+
+def _import_fields(row):
+    """The title fields of an import row, as they are signed and stored:
+    (tmdb_id, kind, name, year, genres, overview). None if it names no title."""
+    tmdb_id, name = _int(row.get("tmdb_id")), str(row.get("name") or "").strip()
+    if not tmdb_id or not 0 < tmdb_id < 2 ** 31 or not name:
+        return None
+    genres = row.get("genres") if isinstance(row.get("genres"), list) else []
+    return (tmdb_id, "show" if row.get("kind") == "show" else "movie", name,
+            _int(row.get("year")), [str(g) for g in genres if g],
+            str(row.get("overview") or "") or None)
+
+
+def _sign_row(fields):
+    return hmac.new(_ROW_KEY, json.dumps(fields).encode(), hashlib.sha256).hexdigest()
 
 
 def _more(remaining, next_offset, profile):
@@ -508,6 +578,8 @@ async def import_preview(request: Request):
         return _import_page(request, who, note=str(exc))
     have = store.reviewed_tmdb_ids(who["id"], [m["tmdb_id"] for m in matched])
     fresh = [m for m in matched if m["tmdb_id"] not in have]
+    for m in fresh:
+        m["sig"] = _sign_row(_import_fields(m))
     return _import_page(request, who, preview={
         "matched": fresh, "already": len(matched) - len(fresh), "unmatched": unmatched,
         "batch": ((offset + 1, min(offset + netflix.MAX_TITLES, len(titles)), len(titles))
@@ -522,25 +594,34 @@ async def import_confirm(request: Request):
 
     ensure_review never touches a rating you already gave, and an unrated review
     is what recommend() counts as seen (store.seen_by). The unmatched ones are
-    unticked by default: ticked, each becomes a local title with no TMDB id."""
+    unticked by default: ticked, each becomes a local title with no TMDB id.
+
+    A matched row is written only if it still carries the preview's signature.
+    One that doesn't can still mark a title already in the library as seen,
+    which changes nothing about the title. Otherwise it is left out."""
     _check_origin(request)
     who = me(request)
     form = await request.form(max_fields=IMPORT_FIELDS)
-    added = local = 0
+    added = local = skipped = 0
     for value in form.getlist("pick")[:MAX_IMPORT]:
         row = _row(value)
-        tmdb_id, name = _int(row.get("tmdb_id")), str(row.get("name") or "").strip()
-        if not tmdb_id or not name:
+        fields = _import_fields(row)
+        if not fields:
             continue
         try:
             seen_on = date.fromisoformat(str(row.get("last") or ""))
         except ValueError:
             seen_on = None
-        genres = row.get("genres") if isinstance(row.get("genres"), list) else []
-        tid = store.upsert_title(
-            tmdb_id, "show" if row.get("kind") == "show" else "movie", name,
-            _int(row.get("year")), [str(g) for g in genres if g],
-            None, row.get("overview") or None, None)
+        if hmac.compare_digest(str(row.get("sig") or "").encode(),
+                               _sign_row(fields).encode()):
+            tmdb_id, kind, name, year, genres, overview = fields
+            tid = store.upsert_title(tmdb_id, kind, name, year, genres,
+                                     None, overview, None)
+        else:
+            tid = store.title_by_tmdb(fields[0])
+            if not tid:
+                skipped += 1
+                continue
         store.ensure_review(who["id"], tid, seen_on)
         added += 1
     for value in form.getlist("local")[:MAX_IMPORT]:
@@ -552,7 +633,7 @@ async def import_confirm(request: Request):
         tid = store.title_by_name(name) or store.upsert_title(None, kind, name, None)
         store.ensure_review(who["id"], tid)
         local += 1
-    return _import_page(request, who, done={"added": added, "local": local},
+    return _import_page(request, who, done={"added": added, "local": local, "skipped": skipped},
                         more=_more(_int(form.get("remaining")) or 0,
                                    max(0, _int(form.get("next_offset")) or 0),
                                    (form.get("profile") or "").strip()))

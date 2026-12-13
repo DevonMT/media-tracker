@@ -171,6 +171,7 @@ def main():
         ("may_read", lambda: store.may_read("me", "pal")),
         ("upsert_title (tmdb)", lambda: store.upsert_title(14160, "movie", "Up", 2009, ["Animation"], 96, "A house.", "/p.jpg")),
         ("upsert_title (again)", lambda: store.upsert_title(14160, "movie", "Up", 2009)),
+        ("title_by_tmdb", lambda: store.title_by_tmdb(14160)),
         ("upsert_title (local)", lambda: store.upsert_title(None, "show", "Home Video", 1998)),
         ("title_by_name", lambda: store.title_by_name("Up", 2009)),
         ("ensure_review", lambda: store.ensure_review("me", store.title_by_name("Up"))),
@@ -213,6 +214,28 @@ def main():
     for label, fn in calls:
         got = code_of(fn)
         check("as the role: " + label, got == "ok", got)
+
+    # #1375: a title that exists is never rewritten, whoever asks. Only its
+    # empty fields are filled, and never its name or kind.
+    def title_row(tid):
+        return store.q("SELECT kind, name, year, genres, runtime, overview, poster FROM title WHERE id=%s",
+                       (tid,), one=True)
+    full = store.upsert_title(546554, "movie", "Knives Out", 2019, ["Comedy", "Crime"], 131, "A detective.", "/k.jpg")
+    before = title_row(full)
+    again = store.upsert_title(546554, "show", "Renamed By Another Member", 1901, ["Nonsense"], 1, "Replaced text", "/x.jpg")
+    check("upsert_title: an existing title keeps its id", again == full, (full, again))
+    check("upsert_title: an existing title is not rewritten", title_row(full) == before, title_row(full))
+    bare = store.upsert_title(66732, "show", "Stranger Things", None)
+    store.upsert_title(66732, "movie", "Renamed", 2016, ["Drama"], 50, "A town.", "/s.jpg")
+    want = {"kind": "show", "name": "Stranger Things", "year": 2016, "genres": ["Drama"],
+            "runtime": 50, "overview": "A town.", "poster": "/s.jpg"}
+    check("upsert_title: only the empty fields of an existing title are filled", title_row(bare) == want, title_row(bare))
+    local = store.upsert_title(None, "movie", "Holiday Tape", 2001)
+    check("upsert_title: a local title is found by name and year, any case",
+          store.upsert_title(None, "show", "HOLIDAY TAPE", 2001) == local
+          and title_row(local)["name"] == "Holiday Tape" and title_row(local)["kind"] == "movie", title_row(local))
+    n = store.q("SELECT count(*) AS n FROM title WHERE tmdb_id IN (546554, 66732) OR lower(name) = 'holiday tape'", one=True)["n"]
+    check("upsert_title: no twins were made", n == 3, n)
 
     # Every store function was called above, so a new one shows up here.
     called = {label.split(" ")[0] for label, _ in calls}

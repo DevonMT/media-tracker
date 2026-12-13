@@ -306,24 +306,54 @@ def reviews_of(title_id, viewer_id):
 def upsert_title(tmdb_id, kind, name, year, genres=None, runtime=None,
                  overview=None, poster=None):
     """One row per film, ever. Matched on the TMDB id where there is one,
-    because two people typing the same name must land on the same row."""
+    because two people typing the same name must land on the same row.
+
+    A ROW THAT EXISTS IS NEVER REWRITTEN. A title is shared by everyone who
+    has it, and this used to set the name and year (and any genres, overview
+    or poster sent) on every call, so one member posting /add with an existing
+    tmdb_id renamed the film in everybody's library (#1375). Now an existing
+    row only has its EMPTY fields filled, and its name and kind are never
+    touched. Callers still must not pass what a form sent for a TMDB title:
+    see app._tmdb_title.
+    """
+    genres = [g for g in (genres or []) if g]
+    found = _same_title(tmdb_id, name, year)
+    if not found:
+        tid = new_id()
+        # DO NOTHING on any conflict: two people adding the same film in the
+        # same moment both pass the lookup, and the second lands on the first's
+        # row instead of a 500 from the unique tmdb_id.
+        if x("""INSERT INTO title (id,tmdb_id,kind,name,year,genres,runtime,overview,poster)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
+             (tid, tmdb_id, kind, name, year, genres, runtime, overview or None,
+              poster or None)):
+            return tid
+        found = _same_title(tmdb_id, name, year)
+        if not found:
+            raise RuntimeError("title %r was neither added nor found" % (tmdb_id or name))
+    x("""UPDATE title SET
+           year=COALESCE(year, %s),
+           genres=CASE WHEN genres = '{}' THEN %s ELSE genres END,
+           runtime=COALESCE(runtime, %s),
+           overview=COALESCE(NULLIF(overview, ''), %s),
+           poster=COALESCE(NULLIF(poster, ''), %s)
+         WHERE id=%s""",
+      (year, genres, runtime, overview or None, poster or None, found["id"]))
+    return found["id"]
+
+
+def _same_title(tmdb_id, name, year):
     if tmdb_id:
-        found = q("SELECT id FROM title WHERE tmdb_id=%s", (tmdb_id,), one=True)
-    else:
-        found = q("""SELECT id FROM title WHERE tmdb_id IS NULL
-                      AND lower(name)=lower(%s) AND year IS NOT DISTINCT FROM %s""",
-                  (name, year), one=True)
-    tid = found["id"] if found else new_id()
-    x("""INSERT INTO title (id,tmdb_id,kind,name,year,genres,runtime,overview,poster)
-         VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
-         ON CONFLICT (id) DO UPDATE SET
-           name=EXCLUDED.name, year=EXCLUDED.year,
-           genres=CASE WHEN EXCLUDED.genres = '{}' THEN title.genres ELSE EXCLUDED.genres END,
-           runtime=COALESCE(EXCLUDED.runtime, title.runtime),
-           overview=COALESCE(EXCLUDED.overview, title.overview),
-           poster=COALESCE(EXCLUDED.poster, title.poster)""",
-      (tid, tmdb_id, kind, name, year, genres or [], runtime, overview, poster))
-    return tid
+        return q("SELECT id FROM title WHERE tmdb_id=%s", (tmdb_id,), one=True)
+    return q("""SELECT id FROM title WHERE tmdb_id IS NULL
+                 AND lower(name)=lower(%s) AND year IS NOT DISTINCT FROM %s""",
+             (name, year), one=True)
+
+
+def title_by_tmdb(tmdb_id):
+    """The row already holding this TMDB id, or None."""
+    found = q("SELECT id FROM title WHERE tmdb_id=%s", (tmdb_id,), one=True) if tmdb_id else None
+    return found["id"] if found else None
 
 
 def title_by_name(name, year=None):
