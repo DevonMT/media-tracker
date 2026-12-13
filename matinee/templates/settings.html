@@ -10,9 +10,10 @@
   <p class="sub">A rule removes a title outright, however much anyone else
      would enjoy it. Yours are private: nobody is told that a rule of yours
      applied.</p>
+  {% if rule_note %}<p class="note" role="alert">{{ rule_note }}</p>{% endif %}
   <div class="chips">
     {% for r in rules %}
-      <span class="chip">{{ r.kind.replace('_', ' ') }}: {{ r.value }}
+      <span class="chip">{{ r.kind.replace('_', ' ') }}: {{ r.value }}{% if r.skipped %}. Not a whole number in range, so it's skipped{% endif %}
         <form method="post" action="/settings/rule/drop" style="display:inline">
           <input type="hidden" name="kind" value="{{ r.kind }}">
           <input type="hidden" name="value" value="{{ r.value }}">
@@ -23,19 +24,33 @@
       <span class="meta">No rules. Nothing is filtered out before scoring.</span>
     {% endfor %}
   </div>
-  <details class="form">
+  <details class="form"{% if rule_note %} open{% endif %}>
     <summary>Add a Rule</summary>
-    <div class="inner"><form method="post" action="/settings/rule">
-      <label class="field"><span>Kind</span>
-        <select name="kind">
-          <option value="never_genre">Never this genre</option>
-          <option value="never_keyword">Never anything involving</option>
-          <option value="max_runtime">Nothing longer than (minutes)</option>
-          <option value="min_year">Nothing made before (year)</option>
-        </select></label>
-      <label class="field"><span>Value</span><input name="value" required></label>
-      <button type="submit">Add</button>
-    </form></div>
+    <div class="inner">
+      <form method="post" action="/settings/rule">
+        <label class="field"><span>Kind</span>
+          <select name="kind">
+            <option value="never_genre">Never This Genre</option>
+            <option value="never_keyword"{% if rule_kind == 'never_keyword' %} selected{% endif %}>Never Anything Involving</option>
+          </select></label>
+        <label class="field"><span>Genre or word</span><input name="value" required></label>
+        <button type="submit">Add Rule</button>
+      </form>
+      <form method="post" action="/settings/rule">
+        <input type="hidden" name="kind" value="max_runtime">
+        <label class="field"><span>Nothing longer than this many minutes, from {{ runtime_bounds[0] }} to {{ runtime_bounds[1] }}</span>
+          <input name="value" type="number" inputmode="numeric" step="1"
+                 min="{{ runtime_bounds[0] }}" max="{{ runtime_bounds[1] }}" required></label>
+        <button type="submit">Add Length Limit</button>
+      </form>
+      <form method="post" action="/settings/rule">
+        <input type="hidden" name="kind" value="min_year">
+        <label class="field"><span>Nothing made before this year, from {{ year_bounds[0] }} to {{ year_bounds[1] }}</span>
+          <input name="value" type="number" inputmode="numeric" step="1"
+                 min="{{ year_bounds[0] }}" max="{{ year_bounds[1] }}" required></label>
+        <button type="submit">Add Year Limit</button>
+      </form>
+    </div>
   </details>
 </section>
 

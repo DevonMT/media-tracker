@@ -638,11 +638,21 @@ def stop_share(viewer_id: str, request: Request):
 
 # ── settings ────────────────────────────────────────────────────────────────
 
+def _settings_page(request, who, **ctx):
+    # A number rule saved before the check that can't be read is skipped by the
+    # blend, and the page says so, so the person knows to remove it.
+    rules = [dict(r, skipped=r["kind"] in blend.NUMBER_RULES
+                  and blend.rule_number(r["kind"], r["value"]) is None)
+             for r in store.rules(who["id"])]
+    return page(request, "settings.html", who=who, rules=rules,
+                platforms=store.platforms(),
+                runtime_bounds=blend.rule_bounds("max_runtime"),
+                year_bounds=blend.rule_bounds("min_year"), **ctx)
+
+
 @app.get("/settings", response_class=HTMLResponse)
 def settings(request: Request):
-    who = me(request)
-    return page(request, "settings.html", who=who, rules=store.rules(who["id"]),
-                platforms=store.platforms())
+    return _settings_page(request, me(request))
 
 
 @app.post("/settings/rule")
@@ -650,9 +660,13 @@ async def add_rule(request: Request):
     _check_origin(request)
     who = me(request)
     form = await request.form()
-    value = (form.get("value") or "").strip()
-    if value:
-        store.add_rule(who["id"], form["kind"], value)
+    kind = form.get("kind") or ""
+    value, problem = blend.check_rule(kind, form.get("value"))
+    if problem:
+        resp = _settings_page(request, who, rule_note=problem, rule_kind=kind)
+        resp.status_code = 400
+        return resp
+    store.add_rule(who["id"], kind, value)
     return RedirectResponse("/settings", status_code=303)
 
 

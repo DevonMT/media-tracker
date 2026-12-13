@@ -12,6 +12,7 @@ The floor is also what gets shown. "weakest fit: Gran, 62" is the number that
 decides whether you put it on, and hiding it behind an average would be
 presenting the one figure that does not answer the question.
 """
+import datetime
 import json
 import re
 import time
@@ -20,6 +21,45 @@ from concurrent.futures import ThreadPoolExecutor
 
 from . import store
 from .names import UNNAMED, shown_name
+
+# The kinds of hard rule a person can save. The two number kinds have bounds:
+# a film runs 1 to 600 minutes, and nothing was made before 1880.
+TEXT_RULES = ("never_genre", "never_keyword")
+NUMBER_RULES = ("max_runtime", "min_year")
+
+
+def rule_bounds(kind):
+    if kind == "max_runtime":
+        return 1, 600
+    return 1880, datetime.date.today().year
+
+
+def rule_number(kind, value):
+    """The whole number in a number rule, or None if it can't be read or is out
+    of bounds. Rows saved before the check (#1376) can hold "abc" or "2 hours",
+    so everything that reads a number rule goes through here."""
+    try:
+        n = int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    lo, hi = rule_bounds(kind)
+    return n if lo <= n <= hi else None
+
+
+def check_rule(kind, value):
+    """(value to save, None) or (None, what to tell the person)."""
+    value = (value or "").strip()
+    if kind in TEXT_RULES:
+        return (value, None) if value else (None, "Type something for the rule.")
+    if kind not in NUMBER_RULES:
+        return None, "Pick a kind of rule."
+    n = rule_number(kind, value)
+    if n is None:
+        lo, hi = rule_bounds(kind)
+        what = "minutes" if kind == "max_runtime" else "a year"
+        return None, "Enter %s as a whole number from %d to %d." % (what, lo, hi)
+    return str(n), None
+
 
 # Asked for beyond `want`, because the checks below remove some after the fact.
 SPARE = 3
@@ -95,10 +135,12 @@ def build_prompt(people, rules, seen, platforms, want, allow_rewatch):
             vetoes.append("never suggest anything in the genre %s" % r["value"])
         elif r["kind"] == "never_keyword":
             vetoes.append("never suggest anything involving %s" % r["value"])
+        elif r["kind"] in NUMBER_RULES and rule_number(r["kind"], r["value"]) is None:
+            continue
         elif r["kind"] == "max_runtime":
-            vetoes.append("nothing longer than %s minutes" % r["value"])
+            vetoes.append("nothing longer than %d minutes" % rule_number(r["kind"], r["value"]))
         elif r["kind"] == "min_year":
-            vetoes.append("nothing made before %s" % r["value"])
+            vetoes.append("nothing made before %d" % rule_number(r["kind"], r["value"]))
     veto_text = ("\nHARD RULES — these are not preferences, and a title breaking "
                  "any of them must not appear at all:\n" +
                  "\n".join("  - " + v for v in vetoes)) if vetoes else ""
@@ -288,8 +330,11 @@ def filter_vetoes(picks, rules):
     """
     never_genre = {r["value"].lower() for r in rules if r["kind"] == "never_genre"}
     never_kw = {r["value"].lower() for r in rules if r["kind"] == "never_keyword"}
-    max_run = min([int(r["value"]) for r in rules if r["kind"] == "max_runtime"] or [0]) or None
-    min_year = max([int(r["value"]) for r in rules if r["kind"] == "min_year"] or [0]) or None
+    # A value that isn't a readable number is skipped, never a 500 (#1376).
+    runs = [rule_number(r["kind"], r["value"]) for r in rules if r["kind"] == "max_runtime"]
+    years = [rule_number(r["kind"], r["value"]) for r in rules if r["kind"] == "min_year"]
+    max_run = min([n for n in runs if n is not None], default=None)
+    min_year = max([n for n in years if n is not None], default=None)
 
     kept = []
     for p in picks:
