@@ -226,14 +226,19 @@ def main():
     check("upsert_title: an existing title keeps its id", again == full, (full, again))
     check("upsert_title: an existing title is not rewritten", title_row(full) == before, title_row(full))
     bare = store.upsert_title(66732, "show", "Stranger Things", None)
-    store.upsert_title(66732, "movie", "Renamed", 2016, ["Drama"], 50, "A town.", "/s.jpg")
+    store.upsert_title(66732, "movie", "Renamed", 1901, ["Nonsense"], 1, "A film with that number.", "/m.jpg")
+    check("upsert_title: the other kind's details fill nothing",
+          title_row(bare) == {"kind": "show", "name": "Stranger Things", "year": None, "genres": [],
+                              "runtime": None, "overview": None, "poster": None}, title_row(bare))
+    store.upsert_title(66732, "show", "Renamed", 2016, ["Drama"], 50, "A town.", "/s.jpg")
     want = {"kind": "show", "name": "Stranger Things", "year": 2016, "genres": ["Drama"],
             "runtime": 50, "overview": "A town.", "poster": "/s.jpg"}
     check("upsert_title: only the empty fields of an existing title are filled", title_row(bare) == want, title_row(bare))
     local = store.upsert_title(None, "movie", "Holiday Tape", 2001)
-    check("upsert_title: a local title is found by name and year, any case",
-          store.upsert_title(None, "show", "HOLIDAY TAPE", 2001) == local
-          and title_row(local)["name"] == "Holiday Tape" and title_row(local)["kind"] == "movie", title_row(local))
+    check("upsert_title: a local title is found by name and year, any case, and nothing is added to it",
+          store.upsert_title(None, "show", "HOLIDAY TAPE", 2001, ["Planted"], 9, "Planted.", "/p.jpg") == local
+          and title_row(local) == {"kind": "movie", "name": "Holiday Tape", "year": 2001, "genres": [],
+                                   "runtime": None, "overview": None, "poster": None}, title_row(local))
     n = store.q("SELECT count(*) AS n FROM title WHERE tmdb_id IN (546554, 66732) OR lower(name) = 'holiday tape'", one=True)["n"]
     check("upsert_title: no twins were made", n == 3, n)
 

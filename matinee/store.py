@@ -312,9 +312,13 @@ def upsert_title(tmdb_id, kind, name, year, genres=None, runtime=None,
     has it, and this used to set the name and year (and any genres, overview
     or poster sent) on every call, so one member posting /add with an existing
     tmdb_id renamed the film in everybody's library (#1375). Now an existing
-    row only has its EMPTY fields filled, and its name and kind are never
-    touched. Callers still must not pass what a form sent for a TMDB title:
-    see app._tmdb_title.
+    TMDB row only has its EMPTY fields filled, and only by a caller naming
+    the same kind (TMDB numbers films and shows separately, so the other
+    kind's details belong to a different title). Its name and kind are never
+    touched. A local row that exists is returned as it is: what a local title
+    says was typed by whoever made it, and nobody else's request adds to it.
+    Callers still must not pass what a form sent for a TMDB title: see
+    app._tmdb_title.
     """
     genres = [g for g in (genres or []) if g]
     found = _same_title(tmdb_id, name, year)
@@ -331,14 +335,16 @@ def upsert_title(tmdb_id, kind, name, year, genres=None, runtime=None,
         found = _same_title(tmdb_id, name, year)
         if not found:
             raise RuntimeError("title %r was neither added nor found" % (tmdb_id or name))
+    if not tmdb_id:
+        return found["id"]
     x("""UPDATE title SET
            year=COALESCE(year, %s),
            genres=CASE WHEN genres = '{}' THEN %s ELSE genres END,
            runtime=COALESCE(runtime, %s),
            overview=COALESCE(NULLIF(overview, ''), %s),
            poster=COALESCE(NULLIF(poster, ''), %s)
-         WHERE id=%s""",
-      (year, genres, runtime, overview or None, poster or None, found["id"]))
+         WHERE id=%s AND kind=%s""",
+      (year, genres, runtime, overview or None, poster or None, found["id"], kind))
     return found["id"]
 
 

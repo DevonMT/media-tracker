@@ -454,8 +454,8 @@ async def add(request: Request):
     who = me(request)
     form = await request.form()
     kind = "show" if form.get("kind") in ("show", "tv") else "movie"
-    if (form.get("tmdb_id") or "").strip():
-        tmdb_id = _int(form.get("tmdb_id"))
+    if _text(form, "tmdb_id"):
+        tmdb_id = _int(_text(form, "tmdb_id"))
         if not tmdb_id or not 0 < tmdb_id < 2 ** 31:
             raise HTTPException(status_code=400, detail="That isn't a TMDB id.")
         try:
@@ -472,10 +472,12 @@ async def add(request: Request):
         # A title TMDB doesn't have: the name is all there is, so it is the
         # person's to give. It can only make a row or land on the local row
         # of the same name and year, and it changes nothing on that one.
-        name = (form.get("name") or "").strip()
+        name = _text(form, "name")
         if not name:
             raise HTTPException(status_code=400, detail="A title needs a name.")
-        tid = store.upsert_title(None, kind, name, _int(form.get("year")))
+        year = _int(_text(form, "year"))
+        tid = store.upsert_title(None, kind, name,
+                                 year if year and 0 < year < 10000 else None)
     rating = _rating(form.get("rating"))
     if rating is not None:
         # Liked follows the score. It was always True here, so adding a film
@@ -501,7 +503,7 @@ def _row(value):
     anything that is not an object is dropped rather than trusted."""
     try:
         row = json.loads(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return {}
     return row if isinstance(row, dict) else {}
 
@@ -779,8 +781,15 @@ def healthz():
 def _int(v):
     try:
         return int(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):   # Overflow: JSON's 1e999
         return None
+
+
+def _text(form, key):
+    """A form field as stripped text. "" when it is missing or is a file part,
+    which has no .strip() and used to be a 500."""
+    v = form.get(key)
+    return v.strip() if isinstance(v, str) else ""
 
 
 def _rating(v):

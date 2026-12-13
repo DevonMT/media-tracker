@@ -48,6 +48,14 @@ class TitleFor(unittest.TestCase):
         tmdb_id, kind, name, year, genres = self.upserted()[:5]
         self.assertEqual((tmdb_id, kind, name, year), (14160, "movie", "Up", 2009))
         self.assertEqual(genres, ["Animation", "Family"])
+        # TMDB's overview, never the pick's: that one came from a form (#1375).
+        self.assertEqual(self.upserted()[6], "From TMDB.")
+
+    def test_a_tmdb_title_never_takes_the_picks_overview(self):
+        self.find.return_value = dict(hit(), overview="")
+        app._title_for(pick(overview="Planted."))
+        self.assertEqual(self.upserted()[0], 14160)
+        self.assertIsNone(self.upserted()[6])
 
     def test_a_different_year_is_a_different_film(self):
         """find_match takes "Up" to be "Upgrade" (2018) if nothing better turns

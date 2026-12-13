@@ -108,6 +108,19 @@ class Add(unittest.TestCase):
         self.assertEqual(self.add(year="1998").status_code, 400)
         self.store.upsert_title.assert_not_called()
 
+    def test_a_file_part_where_text_belongs_is_not_a_500(self):
+        for field in ("tmdb_id", "name", "year", "kind", "rating"):
+            with self.subTest(field=field):
+                r = self.client.post("/add", headers=self.h, follow_redirects=False,
+                                     data={"name": "Home Video"} if field != "name" else {},
+                                     files={field: ("x.txt", b"planted", "text/plain")})
+                self.assertIn(r.status_code, (303, 400))
+
+    def test_a_year_no_column_could_hold_is_dropped(self):
+        for year in ("99999999999", "-4", "0"):
+            self.add(name="Home Video", year=year)
+            self.assertIsNone(self.store.upsert_title.call_args.args[3])
+
     def test_a_kind_that_is_not_one_is_a_movie(self):
         self.add(name="Home Video", kind="planted")
         self.assertEqual(self.store.upsert_title.call_args.args[1], "movie")
@@ -192,6 +205,28 @@ class ImportRows(unittest.TestCase):
         self.store.upsert_title.assert_not_called()
         self.assertEqual(self.store.ensure_review.call_args.args[:2], ("member", "knives-out-id"))
 
+    def test_numbers_and_nesting_json_allows_are_not_a_500(self):
+        r = self.confirm('{"tmdb_id": 1e999, "name": "x"}', "[" * 100000 + "]" * 100000,
+                         '{"tmdb_id": 5, "name": "x", "year": 1e999}')
+        self.assertEqual(r.status_code, 200)
+        self.store.upsert_title.assert_not_called()
+
+    def test_a_row_survives_the_page_whatever_its_name_holds(self):
+        """Signed, drawn by the real template, read back as a browser would."""
+        import html
+        odd = {"tmdb_id": 7, "name": "  L'Été & \"Us\" <3  ", "kind": "show", "year": None,
+               "genres": [], "overview": "", "seconds": 999, "last": None}
+        self.store.reviewed_tmdb_ids.return_value = set()
+        with mock.patch.object(appmod.netflix, "parse", return_value=([], {})), \
+                mock.patch.object(appmod.netflix, "match", return_value=([odd], [], 0)):
+            page = self.client.post("/import", headers=self.h,
+                                    files={"file": ("v.csv", b"Title\nx\n", "text/csv")}).text
+        value = html.unescape(re.search(r"name=\"pick\"[^>]*?\svalue='([^']*)'", page).group(1))
+        r = self.confirm(value)
+        self.assertIn("Filed 1 as seen", r.text)
+        self.store.upsert_title.assert_called_once_with(
+            7, "show", "L'Été & \"Us\" <3", None, [], None, None, None)
+
     def test_the_key_is_not_the_gateway_token_itself(self):
         self.assertNotIn(appmod._ROW_KEY, (b"", appmod.GATEWAY_TOKEN.encode()))
         self.assertEqual(len(appmod._ROW_KEY), 32)
@@ -256,6 +291,25 @@ class StoreNeverRewrites(unittest.TestCase):
         for s in db.sql:
             self.assertNotIn("DO UPDATE", s)
             self.assertNotIn("EXCLUDED", s)
+
+    def test_a_local_title_that_exists_gets_no_write_at_all(self):
+        """Somebody else's by-hand title: a second request with the same name
+        and year used to be able to fill its empty overview."""
+        home = {"id": "home-id", "tmdb_id": None, "kind": "movie", "name": "Home Video",
+                "year": None, "genres": [], "runtime": None, "overview": None, "poster": None}
+        db = self.fake([home])
+        tid = realstore.upsert_title(None, "show", "HOME VIDEO", None, ["Planted"], 9, "Planted.", "/p.jpg")
+        self.assertEqual(tid, "home-id")
+        self.assertFalse([s for s in db.sql if "UPDATE" in s or "INSERT" in s])
+
+    def test_the_fill_is_only_for_a_caller_naming_the_same_kind(self):
+        db = self.fake([self.UP])
+        seen = []
+        mock.patch.object(realstore, "x", lambda sql, args=(): seen.append((sql, args)) or 1).start()
+        realstore.upsert_title(14160, "show", "Up", 2009)
+        sql, args = seen[0]
+        self.assertTrue(sql.rstrip().endswith("WHERE id=%s AND kind=%s"))
+        self.assertEqual(args[-2:], ("up-id", "show"))
 
     def test_a_new_title_is_inserted_once(self):
         db = self.fake()
