@@ -6,3 +6,4 @@ __pycache__/
 Launch Tracker.bat
 .venv/
 .pytest_cache/
+.claude/
