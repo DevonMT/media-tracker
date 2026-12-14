@@ -24,6 +24,7 @@ import os
 import secrets
 import sys
 from datetime import date, datetime
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Form, HTTPException, Request
@@ -147,11 +148,36 @@ def page(request, name, **ctx):
         "here": request.url.path, **ctx})
 
 
+def _same_origin(origin, host):
+    """True when an Origin header names this very host. The Origin is parsed
+    and its host[:port] must equal Host exactly: "is Host somewhere inside
+    Origin" also passed https://<host>.evil.example (#1400).
+
+    What arrives here: the gateway sends Host as nginx's $host, the bare name
+    with no port, and a browser leaves the default port out of Origin, so in
+    production both sides are "matinee.devondoes.dev". Scratch and
+    scripts/preview_people.py are reached on a port, which the browser puts in
+    both headers, and scratch's gateway passes Host on with its port ($http_host,
+    devondoes ops/scratch.sh). So the two are compared whole, port included. A
+    proxy that drops the port from Host alone gets a 403 on every post."""
+    if not host:
+        return False
+    try:
+        parts = urlsplit(origin)
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https") or parts.path or parts.query or parts.fragment:
+        return False
+    # netloc whole, so a userinfo trick (https://<host>@evil.example) fails too.
+    return parts.netloc.lower() == host.lower()
+
+
 def _check_origin(request):
-    """Same-origin form posts only. The session cookie is domain-wide, so
-    without this another app on the estate could post here on your behalf."""
+    """A post that names another origin is refused. The session cookie is
+    domain-wide, so without this another app on the estate could post here on
+    your behalf. A post with no Origin header at all still passes."""
     origin = request.headers.get("origin")
-    if origin and request.headers.get("host") not in origin:
+    if origin and not _same_origin(origin, request.headers.get("host")):
         raise HTTPException(status_code=403, detail="Bad origin.")
 
 
