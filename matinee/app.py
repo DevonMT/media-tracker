@@ -49,10 +49,18 @@ GATEWAY_TOKEN = os.environ.get("GATEWAY_TOKEN", "")
 # "The day we watched it" is the household's day.
 HOME_TZ = ZoneInfo(os.environ.get("TZ") or "America/Chicago")
 if not GATEWAY_TOKEN:
-    # Said at boot, loudly, because the check below is skipped without it and a
-    # missing variable would otherwise look exactly like a working gate.
-    print("matinee: GATEWAY_TOKEN is unset - identity headers are TRUSTED "
-          "FROM ANYONE who can reach this port", file=sys.stderr, flush=True)
+    # Fail closed: without the token the gateway check is skipped and identity
+    # headers would be trusted from anyone who can reach this port. Local dev
+    # and tests opt out on purpose with MATINEE_ALLOW_NO_GATEWAY=1.
+    if os.environ.get("MATINEE_ALLOW_NO_GATEWAY") == "1":
+        print("matinee: GATEWAY_TOKEN is unset and MATINEE_ALLOW_NO_GATEWAY=1 - "
+              "identity headers are TRUSTED FROM ANYONE who can reach this port",
+              file=sys.stderr, flush=True)
+    else:
+        print("matinee: GATEWAY_TOKEN is unset, refusing to start. Set it, or "
+              "set MATINEE_ALLOW_NO_GATEWAY=1 for local dev.",
+              file=sys.stderr, flush=True)
+        sys.exit(1)
 
 
 # Added BEFORE the gateway check, so it sits inside it: a request that did not

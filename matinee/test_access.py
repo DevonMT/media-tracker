@@ -9,6 +9,7 @@ from unittest import mock
 # Same as the other test files: with a token set here, whichever file pytest
 # imports first decides it for all of them and the TestClient suites get a 403.
 os.environ.setdefault("GATEWAY_TOKEN", "")  # no gateway in tests
+os.environ.setdefault("MATINEE_ALLOW_NO_GATEWAY", "1")
 
 from fastapi import HTTPException  # noqa: E402
 from starlette.requests import Request  # noqa: E402

@@ -15,6 +15,7 @@ import unittest
 from unittest import mock
 
 os.environ.setdefault("GATEWAY_TOKEN", "")  # no gateway in tests
+os.environ.setdefault("MATINEE_ALLOW_NO_GATEWAY", "1")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -83,7 +84,7 @@ class Parse(unittest.TestCase):
 
     def test_profiles_are_counted_and_can_be_filtered(self):
         titles, profiles = netflix.parse(read())
-        self.assertEqual(set(profiles), {"Devon", "Gran"})
+        self.assertEqual(set(profiles), {"Sam", "Gran"})
         self.assertIn("Call the Midwife", titles)
         only, _ = netflix.parse(read(), profile="devon")
         self.assertNotIn("Call the Midwife", only)

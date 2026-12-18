@@ -13,6 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 os.environ.setdefault("GATEWAY_TOKEN", "")
+os.environ.setdefault("MATINEE_ALLOW_NO_GATEWAY", "1")
 
 import uvicorn  # noqa: E402
 
