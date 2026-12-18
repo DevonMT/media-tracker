@@ -86,8 +86,9 @@ class Parse(unittest.TestCase):
         titles, profiles = netflix.parse(read())
         self.assertEqual(set(profiles), {"Sam", "Gran"})
         self.assertIn("Call the Midwife", titles)
-        only, _ = netflix.parse(read(), profile="devon")
+        only, _ = netflix.parse(read(), profile="sam")
         self.assertNotIn("Call the Midwife", only)
+        self.assertIn("The Gray Man", only)
 
     def test_a_bom_is_tolerated_and_a_wrong_file_is_refused(self):
         titles, _ = netflix.parse("﻿" + read())

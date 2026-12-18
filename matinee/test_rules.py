@@ -6,10 +6,14 @@ everyone who picked with them. Now the value is checked on save, and a row
 saved before the check is skipped instead of read.
 """
 import datetime
+import os
 import unittest
 from unittest import mock
 
-from matinee import blend
+os.environ.setdefault("GATEWAY_TOKEN", "")  # no gateway in tests
+os.environ.setdefault("MATINEE_ALLOW_NO_GATEWAY", "1")
+
+from matinee import blend  # noqa: E402
 
 THIS_YEAR = datetime.date.today().year
 
