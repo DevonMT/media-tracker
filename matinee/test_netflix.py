@@ -95,6 +95,46 @@ class Parse(unittest.TestCase):
             netflix.parse("Date,Amount\n2026-01-01,5\n")
 
 
+TITLE_DATE = os.path.join(os.path.dirname(FIXTURE), "netflix_title_date.csv")
+
+
+class TitleDateFile(unittest.TestCase):
+    """The "Download all" file from Viewing activity: Title,Date, no lengths."""
+
+    def read(self):
+        with open(TITLE_DATE, encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_every_row_counts_as_a_watch_and_the_date_is_read(self):
+        titles, _ = netflix.parse(self.read())
+        self.assertEqual(set(titles), {"The Gray Man", "Stranger Things", "Dune: Part Two", "Maid"})
+        self.assertGreaterEqual(titles["The Gray Man"]["seconds"], netflix.MIN_SECONDS)
+        self.assertEqual(titles["Stranger Things"]["last"], "2026-09-29")
+        self.assertEqual(titles["Maid"]["last"], "2026-07-02")
+
+    def test_a_file_with_no_times_or_dates_is_refused_with_a_reason(self):
+        with self.assertRaises(ValueError) as cm:
+            netflix.parse("Title,Country\nThe Gray Man,US\n")
+        self.assertIn("no watch times", str(cm.exception))
+
+    def test_day_first_dates_are_read_when_the_day_is_over_12(self):
+        self.assertEqual(netflix._day("30/09/2026"), "2026-09-30")
+        self.assertEqual(netflix._day("9/30/26"), "2026-09-30")
+        self.assertIsNone(netflix._day("soon"))
+
+    def test_the_page_previews_it_instead_of_saying_nothing_new(self):
+        mock.patch.object(netflix.tmdb, "find_match", side_effect=fake_find_match).start()
+        self.addCleanup(mock.patch.stopall)
+        with mock.patch.object(appmod, "store") as st:
+            st.person_by_email.return_value = {"id": "u1", "email": "d@x", "name": "Devon"}
+            st.reviewed_tmdb_ids.return_value = set()
+            r = TestClient(appmod.app).post(
+                "/import", headers={"x-platform-user": "d@x", "host": "testserver"}, data={},
+                files={"file": ("ViewingActivity.csv", self.read().encode(), "text/csv")})
+        self.assertIn("The Gray Man", r.text)
+        self.assertNotIn("Nothing new", r.text)
+
+
 class Match(unittest.TestCase):
     def setUp(self):
         mock.patch.object(netflix.tmdb, "find_match", side_effect=fake_find_match).start()

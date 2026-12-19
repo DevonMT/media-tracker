@@ -50,6 +50,23 @@ def _seconds(text):
     return h * 3600 + m * 60 + s
 
 
+def _day(text):
+    """An ISO date from "2026-09-30 21:02:11", "2026-09-30", "9/30/26" or "30/09/2026"
+    (month first, as Netflix writes it, unless the first number can only be a day)."""
+    text = (text or "").strip()
+    m = re.match(r"(\d{4})-(\d{2})-(\d{2})", text)
+    if m:
+        return "-".join(m.groups())
+    m = re.match(r"(\d{1,2})/(\d{1,2})/(\d{2}|\d{4})\b", text)
+    if not m:
+        return None
+    a, b, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    if y < 100:
+        y += 2000
+    mo, d = (b, a) if a > 12 else (a, b)
+    return "%04d-%02d-%02d" % (y, mo, d) if 1 <= mo <= 12 and 1 <= d <= 31 else None
+
+
 def classify(title):
     """What a viewing-activity title names, as a list of (name, kind) to try in
     order. kind is "show", "movie" or None for either.
@@ -78,6 +95,13 @@ def parse(text, profile=None):
     if not reader.fieldnames or "Title" not in reader.fieldnames:
         raise ValueError("That does not look like Netflix's viewing activity: "
                          "there is no Title column.")
+    # Viewing activity's "Download all" gives Title,Date with no lengths: each
+    # row there is one watch, so it counts as the minimum and nothing is
+    # filtered by length. The full data request adds Duration and Start Time.
+    timed = "Duration" in reader.fieldnames
+    if not timed and not ({"Date", "Start Time"} & set(reader.fieldnames)):
+        raise ValueError("That file has no watch times. Use the Viewing activity "
+                         "download or the ViewingActivity.csv from your data request.")
     titles, profiles = OrderedDict(), {}
     for row in reader:
         name = (row.get("Profile Name") or "").strip()
@@ -92,9 +116,9 @@ def parse(text, profile=None):
         cands = classify(raw)
         key = cands[0][0] if cands[0][1] == "show" else raw
         t = titles.setdefault(key, {"candidates": cands, "seconds": 0, "last": None})
-        t["seconds"] += _seconds(row.get("Duration"))
-        day = (row.get("Start Time") or "")[:10]
-        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) and (t["last"] is None or day > t["last"]):
+        t["seconds"] += _seconds(row.get("Duration")) if timed else MIN_SECONDS
+        day = _day(row.get("Start Time") or row.get("Date"))
+        if day and (t["last"] is None or day > t["last"]):
             t["last"] = day
     return {k: v for k, v in titles.items() if v["seconds"] >= PRE_SECONDS}, profiles
 
