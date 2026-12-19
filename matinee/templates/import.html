@@ -22,6 +22,7 @@
 {% if done %}
 <p class="note">Filed {{ done.added }} as seen{% if done.local %}, and {{ done.local }} without a TMDB match{% endif %}.
    They carry no rating, so they only keep picks away.
+   {% if done.skipped %}{{ done.skipped }} didn't match what the preview showed and were left out. Upload the file again to file them.{% endif %}
    <a href="/library">See the library.</a></p>
 {% if more %}{{ next_batch(more) }}{% endif %}
 
@@ -45,7 +46,7 @@
     {% for m in preview.matched %}
     <label class="rowitem">
       <input type="checkbox" name="pick" checked
-             value='{{ {"tmdb_id": m.tmdb_id, "name": m.name, "kind": m.kind, "year": m.year, "genres": m.genres, "overview": m.overview, "last": m.last} | tojson }}'>
+             value='{{ {"tmdb_id": m.tmdb_id, "name": m.name, "kind": m.kind, "year": m.year, "genres": m.genres, "overview": m.overview, "last": m.last, "sig": m.sig} | tojson }}'>
       <span class="grow"><strong>{{ m.name }}</strong>
         <span class="meta">{{ m.year or '' }} · {{ m.kind }}{% if m.last %} · last watched {{ m.last }}{% endif %}</span></span>
     </label>

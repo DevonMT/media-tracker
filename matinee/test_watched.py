@@ -48,6 +48,14 @@ class TitleFor(unittest.TestCase):
         tmdb_id, kind, name, year, genres = self.upserted()[:5]
         self.assertEqual((tmdb_id, kind, name, year), (14160, "movie", "Up", 2009))
         self.assertEqual(genres, ["Animation", "Family"])
+        # TMDB's overview, never the pick's: that one came from a form (#1375).
+        self.assertEqual(self.upserted()[6], "From TMDB.")
+
+    def test_a_tmdb_title_never_takes_the_picks_overview(self):
+        self.find.return_value = dict(hit(), overview="")
+        app._title_for(pick(overview="Planted."))
+        self.assertEqual(self.upserted()[0], 14160)
+        self.assertIsNone(self.upserted()[6])
 
     def test_a_different_year_is_a_different_film(self):
         """find_match takes "Up" to be "Upgrade" (2018) if nothing better turns
@@ -128,6 +136,43 @@ class ActOnAResult(unittest.TestCase):
     def test_another_site_cannot_act_on_your_behalf(self):
         r = self.post("/pick/dismiss", self.CARD, Origin="https://evil.example", **self.FETCH)
         self.assertEqual(r.status_code, 403)
+        self.store.dismiss.assert_not_called()
+
+    def test_a_look_alike_origin_is_refused(self):
+        # #1400: the check was "Host is somewhere inside Origin", which all of these but "null" passed.
+        for origin in ("https://testserver.evil.example", "https://evil.example/testserver",
+                       "https://eviltestserver", "https://testserver@evil.example",
+                       "https://evil.example?testserver", "https://testserver:8443",
+                       "testserver", "null", "ftp://testserver", "https://[testserver"):
+            with self.subTest(origin=origin):
+                r = self.post("/pick/dismiss", self.CARD, Origin=origin, **self.FETCH)
+                self.assertEqual(r.status_code, 403)
+        self.store.dismiss.assert_not_called()
+
+    def test_your_own_origin_is_let_through(self):
+        # What a browser sends: through the gateway (Host has no port), and on
+        # a port (scratch, the preview script), in either letter case.
+        for host, origin in (("matinee.devondoes.dev", "https://matinee.devondoes.dev"),
+                             ("127.0.0.1:9651", "http://127.0.0.1:9651"),
+                             ("Matinee.devondoes.dev", "https://matinee.devondoes.dev"),
+                             ("[::1]:8720", "http://[::1]:8720")):
+            with self.subTest(origin=origin):
+                self.store.dismiss.reset_mock()
+                r = self.post("/pick/dismiss", self.CARD, Host=host, Origin=origin, **self.FETCH)
+                self.assertEqual(r.status_code, 204)
+                self.store.dismiss.assert_called_once()
+
+    def test_no_host_header_matches_nothing(self):
+        self.assertFalse(app._same_origin("https://testserver", None))
+        self.assertFalse(app._same_origin("https://testserver", ""))
+
+    def test_a_port_on_one_side_only_is_refused(self):
+        for host, origin in (("matinee.devondoes.dev", "https://matinee.devondoes.dev:8443"),
+                             ("127.0.0.1:9651", "http://127.0.0.1:9652"),
+                             ("127.0.0.1:9651", "http://127.0.0.1")):
+            with self.subTest(origin=origin):
+                r = self.post("/pick/dismiss", self.CARD, Host=host, Origin=origin, **self.FETCH)
+                self.assertEqual(r.status_code, 403)
         self.store.dismiss.assert_not_called()
 
 

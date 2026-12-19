@@ -17,13 +17,11 @@
   {% for h in hits %}
   <form method="post" action="/add" class="rowitem">
     <span class="grow"><strong>{{ h.title }}</strong>
-      <span class="meta">{{ h.year or '' }} · {{ h.kind or h.media_type or '' }}</span></span>
+      <span class="meta">{{ h.year or '' }} · {{ h.type or '' }}</span></span>
+    {#- Only which title. Its name, year and the rest are asked of TMDB by the
+        server, never taken from this form (#1375). #}
     <input type="hidden" name="tmdb_id" value="{{ h.tmdb_id }}">
-    <input type="hidden" name="name" value="{{ h.title }}">
-    <input type="hidden" name="year" value="{{ h.year or '' }}">
-    <input type="hidden" name="kind" value="{{ h.kind or 'movie' }}">
-    <input type="hidden" name="overview" value="{{ h.overview or '' }}">
-    <input type="hidden" name="poster" value="{{ h.poster or '' }}">
+    <input type="hidden" name="kind" value="{{ h.type or 'movie' }}">
     <select name="rating" aria-label="Your rating">
       <option value="">not seen</option>
       {% for n in [1,2,3,4,5] %}<option value="{{ n }}">{{ n }}/5</option>{% endfor %}

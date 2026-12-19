@@ -68,7 +68,9 @@ def resolve(name, year, kind):
 
 def main():
     write = "--write" in sys.argv
-    me = os.environ.get("MATINEE_OWNER", "devon.troedel@gmail.com")
+    me = os.environ.get("MATINEE_OWNER")
+    if not me:
+        sys.exit("set MATINEE_OWNER to the owner's email address")
 
     old = connect(os.environ.get("PGDATABASE", "warehouse"))
     new = connect("platform")

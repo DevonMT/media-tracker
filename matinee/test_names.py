@@ -21,6 +21,7 @@ import unittest
 from unittest import mock
 
 os.environ.setdefault("GATEWAY_TOKEN", "")  # no gateway in tests
+os.environ.setdefault("MATINEE_ALLOW_NO_GATEWAY", "1")
 
 from matinee import blend, names, store  # noqa: E402
 
