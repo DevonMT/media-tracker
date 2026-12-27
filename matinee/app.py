@@ -470,7 +470,7 @@ def _tmdb_title(tmdb_id, kind):
     The kind still comes from the form, because TMDB numbers films and shows
     separately and the id alone doesn't say which.
     """
-    tid = store.title_by_tmdb(tmdb_id)
+    tid = store.title_by_tmdb(tmdb_id, kind)
     if tid:
         return tid
     d = tmdb.fetch_details(tmdb_id, kind)
@@ -613,7 +613,7 @@ async def import_preview(request: Request):
     except ValueError as exc:
         return _import_page(request, who, note=str(exc))
     have = store.reviewed_tmdb_ids(who["id"], [m["tmdb_id"] for m in matched])
-    fresh = [m for m in matched if m["tmdb_id"] not in have]
+    fresh = [m for m in matched if (m["tmdb_id"], m["kind"]) not in have]
     for m in fresh:
         m["sig"] = _sign_row(_import_fields(m))
     return _import_page(request, who, preview={
@@ -654,7 +654,7 @@ async def import_confirm(request: Request):
             tid = store.upsert_title(tmdb_id, kind, name, year, genres,
                                      None, overview, None)
         else:
-            tid = store.title_by_tmdb(fields[0])
+            tid = store.title_by_tmdb(*fields[:2])
             if not tid:
                 skipped += 1
                 continue

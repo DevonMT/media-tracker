@@ -162,7 +162,7 @@ def platform_check(rec: dict, ctx: dict) -> tuple[bool, list[str] | None, bool]:
         return False, None, True  # not a real title (or invented extra words)
 
     try:
-        prov = tmdb_client.get_watch_providers(match["tmdb_id"], mtype)
+        prov = tmdb_client.get_watch_providers(match["tmdb_id"], match.get("type") or mtype)
     except Exception:
         return True, None, False
 

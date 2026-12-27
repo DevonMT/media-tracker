@@ -79,7 +79,7 @@ class MoreLikeThis(unittest.TestCase):
     def test_seen_dismissed_and_kept_are_excluded(self):
         self.store.seen_by.return_value = {"seen one", "dismissed one"}
         self.store.saved.return_value = [{"name": "Kept One"}]
-        self.store.seen_tmdb_ids.return_value = {13}
+        self.store.seen_tmdb_ids.return_value = {(13, "movie")}
         rel = {1: [item(10, "Seen One"), item(11, "Dismissed One"), item(12, "Kept One"),
                    item(13, "Spelt Differently"), item(14, "Fresh")]}
         out, _ = self.run_it(rel, {i: ON_NETFLIX for i in range(10, 15)})
@@ -89,6 +89,14 @@ class MoreLikeThis(unittest.TestCase):
         rel = {1: [item(2, "Sicario"), item(10, "Fresh")]}
         out, _ = self.run_it(rel, {2: ON_NETFLIX, 10: ON_NETFLIX})
         self.assertEqual(self.names(out), ["Fresh"])
+
+    def test_a_seen_show_does_not_hide_the_film_with_its_number(self):
+        """#1399: nor does a film seed swallow a show candidate with its number."""
+        self.store.seen_tmdb_ids.return_value = {(10, "show")}
+        rel = {1: [item(10, "Film Ten"), item(2, "Show Two", kind="show")],
+               2: [item(2, "Film Two")]}
+        out, _ = self.run_it(rel, {10: ON_NETFLIX, 2: ON_NETFLIX})
+        self.assertEqual(sorted(self.names(out)), ["Film Ten", "Show Two"])
 
     def test_titles_off_every_active_service_are_dropped(self):
         rel = {1: [item(10, "On Max"), item(11, "On Netflix")]}

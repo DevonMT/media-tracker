@@ -8,6 +8,7 @@ fill and empty, which must be named matinee_ck*) and makes a LOGIN role
 matinee_ck_<random> there, drops it at the end. The platform's real grant step
 is proved on a copy of production by devondoes' check-migration; this proves
 the grant list is enough for the app, by running the app's own functions.
+It also runs title_kind.sql and its rollback over the old shape first (#1399).
 
 The recipe on the mini, from a folder holding matinee/, db.py, ai.py and tmdb.py:
     docker run -d --rm --name pgmt --network none -e POSTGRES_PASSWORD=x \\
@@ -125,6 +126,58 @@ def compare_with_platform(a, role):
           "only here: %s, only the platform's: %s" % (sorted(got - want, key=str), sorted(want - got, key=str)))
 
 
+def run_file(a, name):
+    with open(os.path.join(HERE, name), encoding="utf-8") as fh:
+        a.execute(fh.read())
+
+
+def title_uniques(a):
+    a.execute("""SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint
+                  WHERE conrelid = 'public.title'::regclass AND contype = 'u' ORDER BY 1""")
+    return a.fetchall()
+
+
+def check_title_kind(a):
+    """title_kind.sql and its rollback, over rows that must come through unchanged."""
+    new = [("title_tmdb_id_kind_key", "UNIQUE (tmdb_id, kind)")]
+    old = [("title_tmdb_id_key", "UNIQUE (tmdb_id)")]
+    add = "INSERT INTO title (id, tmdb_id, kind, name) VALUES (%s,%s,%s,%s)"
+
+    def rows():
+        a.execute("SELECT * FROM title ORDER BY id")
+        return a.fetchall()
+
+    def attempt(fn):
+        got = code_of(fn)
+        if got != "ok":
+            a.execute("ROLLBACK")   # the file's own BEGIN is still open after an error
+        return got
+
+    check("schema.sql makes title unique on (tmdb_id, kind)", title_uniques(a) == new, title_uniques(a))
+    a.execute("ALTER TABLE title DROP CONSTRAINT title_tmdb_id_kind_key, ADD CONSTRAINT title_tmdb_id_key UNIQUE (tmdb_id)")
+    for row in (("a", 1, "movie", "One"), ("b", 2, "show", "Two"), ("c", None, "movie", "Tape"), ("d", None, "show", "Tape")):
+        a.execute(add, row)
+    before = rows()
+    check("the old shape refuses the other kind", code_of(lambda: a.execute(add, ("e", 1, "show", "Show One"))) == "23505")
+    for label in ("title_kind.sql", "title_kind.sql, again"):
+        got = attempt(lambda: run_file(a, "title_kind.sql"))
+        check(label, got == "ok" and title_uniques(a) == new and rows() == before, (got, title_uniques(a)))
+    for label in ("title_kind_rollback.sql", "title_kind_rollback.sql, again"):
+        got = attempt(lambda: run_file(a, "title_kind_rollback.sql"))
+        check(label, got == "ok" and title_uniques(a) == old and rows() == before, (got, title_uniques(a)))
+    a.execute("ALTER TABLE title RENAME CONSTRAINT title_tmdb_id_key TO odd_name")
+    got = attempt(lambda: run_file(a, "title_kind.sql"))
+    check("title_kind.sql refuses the old rule under another name, changing nothing",
+          got == "P0001" and title_uniques(a) == [("odd_name", "UNIQUE (tmdb_id)")], (got, title_uniques(a)))
+    a.execute("ALTER TABLE title RENAME CONSTRAINT odd_name TO title_tmdb_id_key")
+    run_file(a, "title_kind.sql")
+    a.execute(add, ("e", 1, "show", "Show One"))
+    got = attempt(lambda: run_file(a, "title_kind_rollback.sql"))
+    check("the rollback refuses while a film and a show share a number, changing nothing",
+          got == "P0001" and title_uniques(a) == new and len(rows()) == 5, (got, title_uniques(a)))
+    a.execute("DELETE FROM title")
+
+
 def main():
     admin = psycopg2.connect(ADMIN_DSN)
     admin.autocommit = True
@@ -138,6 +191,7 @@ def main():
     a.execute(PLATFORM_STUBS)
     with open(os.path.join(HERE, "schema.sql")) as fh:
         a.execute(fh.read())
+    check_title_kind(a)
     a.execute("REVOKE CREATE ON SCHEMA public FROM PUBLIC")
     a.execute("CREATE ROLE %s LOGIN PASSWORD %%s NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT" % role, (password,))
     a.execute(GRANTS.format(db=db, role=role))
@@ -171,7 +225,7 @@ def main():
         ("may_read", lambda: store.may_read("me", "pal")),
         ("upsert_title (tmdb)", lambda: store.upsert_title(14160, "movie", "Up", 2009, ["Animation"], 96, "A house.", "/p.jpg")),
         ("upsert_title (again)", lambda: store.upsert_title(14160, "movie", "Up", 2009)),
-        ("title_by_tmdb", lambda: store.title_by_tmdb(14160)),
+        ("title_by_tmdb", lambda: store.title_by_tmdb(14160, "movie")),
         ("upsert_title (local)", lambda: store.upsert_title(None, "show", "Home Video", 1998)),
         ("title_by_name", lambda: store.title_by_name("Up", 2009)),
         ("ensure_review", lambda: store.ensure_review("me", store.title_by_name("Up"))),
@@ -222,11 +276,24 @@ def main():
                        (tid,), one=True)
     full = store.upsert_title(546554, "movie", "Knives Out", 2019, ["Comedy", "Crime"], 131, "A detective.", "/k.jpg")
     before = title_row(full)
-    again = store.upsert_title(546554, "show", "Renamed By Another Member", 1901, ["Nonsense"], 1, "Replaced text", "/x.jpg")
+    again = store.upsert_title(546554, "movie", "Renamed By Another Member", 1901, ["Nonsense"], 1, "Replaced text", "/x.jpg")
     check("upsert_title: an existing title keeps its id", again == full, (full, again))
     check("upsert_title: an existing title is not rewritten", title_row(full) == before, title_row(full))
     bare = store.upsert_title(66732, "show", "Stranger Things", None)
-    store.upsert_title(66732, "movie", "Renamed", 1901, ["Nonsense"], 1, "A film with that number.", "/m.jpg")
+    film = store.upsert_title(66732, "movie", "Film 66732", 1901, ["Crime"], 1, "A film with that number.", "/m.jpg")
+    check("#1399: a film and a show with one number are two rows", film != bare, (film, bare))
+    check("#1399: each kind finds its own row, by lookup and by a second add",
+          (store.title_by_tmdb(66732, "movie"), store.title_by_tmdb(66732, "show"),
+           store.upsert_title(66732, "movie", "Again", 1901), store.upsert_title(66732, "show", "Again", None))
+          == (film, bare, film, bare))
+    check("#1399: the film says what it was added with", title_row(film) == {
+        "kind": "movie", "name": "Film 66732", "year": 1901, "genres": ["Crime"], "runtime": 1,
+        "overview": "A film with that number.", "poster": "/m.jpg"}, title_row(film))
+    store.set_review("me", film, 3)
+    store.dismiss("pal", bare)
+    check("#1399: an opinion on one kind doesn't count for the other",
+          (store.reviewed_tmdb_ids("me", [66732]), store.seen_tmdb_ids("pal") & {(66732, "movie"), (66732, "show")})
+          == ({(66732, "movie")}, {(66732, "show")}))
     check("upsert_title: the other kind's details fill nothing",
           title_row(bare) == {"kind": "show", "name": "Stranger Things", "year": None, "genres": [],
                               "runtime": None, "overview": None, "poster": None}, title_row(bare))
@@ -240,7 +307,7 @@ def main():
           and title_row(local) == {"kind": "movie", "name": "Holiday Tape", "year": 2001, "genres": [],
                                    "runtime": None, "overview": None, "poster": None}, title_row(local))
     n = store.q("SELECT count(*) AS n FROM title WHERE tmdb_id IN (546554, 66732) OR lower(name) = 'holiday tape'", one=True)["n"]
-    check("upsert_title: no twins were made", n == 3, n)
+    check("upsert_title: no twins were made", n == 4, n)
 
     # Every store function was called above, so a new one shows up here.
     called = {label.split(" ")[0] for label, _ in calls}

@@ -2,7 +2,7 @@
 
 Reads warehouse.movie.* and writes platform.*. NOTHING IS DELETED: the old
 tables stay exactly as they are, so this can be run, inspected, and run again.
-Idempotent by natural key -- tmdb id where there is one, name+year where there
+Idempotent by natural key -- tmdb id and kind where there is one, name+year where there
 is not -- so a second run updates rather than duplicating.
 
     python -m matinee.migrate            # dry run: says what it would do
@@ -80,6 +80,13 @@ def main():
     with open(os.path.join(os.path.dirname(__file__), "schema.sql")) as fh:
         nc.execute(fh.read())
 
+    # schema.sql leaves a table that exists alone, so an older one still holds a
+    # film and a show with one number on a single row (#1399).
+    nc.execute("SELECT 1 FROM pg_constraint WHERE conrelid='title'::regclass"
+               " AND conname='title_tmdb_id_kind_key'")
+    if not nc.fetchone():
+        sys.exit("title is still unique on tmdb_id alone; run matinee/title_kind.sql first")
+
     user = owner_id(nc, me)
     print("  reviews will belong to %s" % me)
 
@@ -102,16 +109,19 @@ def main():
     for m in media:
         hit = resolve(m["title"], m["year"], m["type"])
         tmdb_id = hit.get("tmdb_id") if hit else None
+        # The kind the number belongs to: find_match falls back to the other
+        # kind when TMDB has nothing of the one asked for.
+        kind = hit["type"] if tmdb_id else m["type"]
         if tmdb_id:
             matched += 1
-            nc.execute("SELECT id FROM title WHERE tmdb_id=%s", (tmdb_id,))
+            nc.execute("SELECT id FROM title WHERE tmdb_id=%s AND kind=%s", (tmdb_id, kind))
         else:
             unmatched += 1
             nc.execute(
                 "SELECT id FROM title WHERE tmdb_id IS NULL AND lower(name)=lower(%s)"
                 " AND year IS NOT DISTINCT FROM %s", (m["title"], m["year"]))
         found = nc.fetchone()
-        key = tmdb_id if tmdb_id else ("local", m["title"].lower(), m["year"])
+        key = (tmdb_id, kind) if tmdb_id else ("local", m["title"].lower(), m["year"])
         tid = seen.get(key) or (found[0] if found else str(uuid.uuid4()))
         seen[key] = tid
         ratings_for.setdefault(key, []).append((m["title"], m["rating"]))
@@ -125,7 +135,7 @@ def main():
                 "   runtime=COALESCE(EXCLUDED.runtime, title.runtime),"
                 "   overview=COALESCE(EXCLUDED.overview, title.overview),"
                 "   poster=COALESCE(EXCLUDED.poster, title.poster)",
-                (tid, tmdb_id, m["type"], (hit or {}).get("title") or m["title"],
+                (tid, tmdb_id, kind, (hit or {}).get("title") or m["title"],
                  (hit or {}).get("year") or m["year"], genres_of(m["genre"]),
                  (hit or {}).get("runtime"), (hit or {}).get("overview"),
                  (hit or {}).get("poster")))
@@ -160,9 +170,9 @@ def main():
                 nc.execute(
                     "INSERT INTO title (id,tmdb_id,kind,name,year,overview,poster)"
                     " VALUES (%s,%s,%s,%s,%s,%s,%s)"
-                    " ON CONFLICT (tmdb_id) DO UPDATE SET name=EXCLUDED.name"
+                    " ON CONFLICT (tmdb_id, kind) DO UPDATE SET name=EXCLUDED.name"
                     " RETURNING id",
-                    (tid, (hit or {}).get("tmdb_id"), e["type"] or "movie",
+                    (tid, (hit or {}).get("tmdb_id"), (hit or e)["type"] or "movie",
                      (hit or {}).get("title") or e["title"],
                      (hit or {}).get("year") or e["year"],
                      (hit or {}).get("overview"), (hit or {}).get("poster")))

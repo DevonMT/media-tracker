@@ -14,11 +14,12 @@
 -- A title. One row per film or show, ever, for everybody.
 CREATE TABLE IF NOT EXISTS title (
   id        text PRIMARY KEY,
-  -- The identity. Two people typing "The Thing" must land on the same row or
-  -- nothing blends, and there are two films called that. NULL is allowed and
-  -- means "no TMDB match" — carried as a local title rather than silently
-  -- becoming a second copy of something.
-  tmdb_id   int UNIQUE,
+  -- The identity, together with `kind`. Two people typing "The Thing" must land
+  -- on the same row or nothing blends, and there are two films called that.
+  -- TMDB numbers films and shows separately, so the number alone names two
+  -- titles (#1399). NULL is allowed and means "no TMDB match" — carried as a
+  -- local title rather than silently becoming a second copy of something.
+  tmdb_id   int,
   kind      text NOT NULL CHECK (kind IN ('movie','show')),
   name      text NOT NULL,
   year      int,
@@ -26,7 +27,9 @@ CREATE TABLE IF NOT EXISTS title (
   runtime   int,
   overview  text,
   poster    text,
-  added_at  timestamptz NOT NULL DEFAULT now()
+  added_at  timestamptz NOT NULL DEFAULT now(),
+  -- A database made before #1399 gets this from title_kind.sql.
+  CONSTRAINT title_tmdb_id_kind_key UNIQUE (tmdb_id, kind)
 );
 CREATE INDEX IF NOT EXISTS title_name ON title (lower(name));
 

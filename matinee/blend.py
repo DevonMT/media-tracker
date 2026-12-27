@@ -453,15 +453,15 @@ def more_like_this(viewer_id, tmdb, want=5):
         for pos, it in enumerate(items):
             if it.get("vote_count", 0) < MIN_VOTES:
                 continue
-            c = cand.setdefault(it["tmdb_id"], dict(it, score=0.0, because={}))
+            c = cand.setdefault((it["tmdb_id"], it["kind"]), dict(it, score=0.0, because={}))
             # A title that turns up under several of your favourites, and high
             # in each list, is the better bet; your rating weights the seed.
             c["score"] += seed["rating"] / (1 + pos / 5)
             c["because"][seed["name"]] = seed["rating"]
 
     names = list(store.seen_by([viewer_id])) + [s["name"] for s in store.saved(viewer_id)]
-    ids = store.seen_tmdb_ids(viewer_id) | {s["tmdb_id"] for s in seeds}
-    ranked = [c for c in cand.values() if c["tmdb_id"] not in ids]
+    ids = store.seen_tmdb_ids(viewer_id) | {(s["tmdb_id"], s["kind"]) for s in seeds}
+    ranked = [c for key, c in cand.items() if key not in ids]
     ranked = drop_seen(ranked, names)
     ranked = filter_vetoes(ranked, store.rules_for([viewer_id]))
     ranked.sort(key=lambda c: (-c["score"], -c["vote_average"]))

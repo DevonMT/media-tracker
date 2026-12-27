@@ -140,7 +140,7 @@ def match(titles, workers=6, offset=0):
     `remaining` is how many titles lie beyond this batch; the next batch starts
     at offset + MAX_TITLES.
 
-    matched: one entry per TMDB id (a show and its episodes are one title).
+    matched: one entry per TMDB id and kind (a show and its episodes are one title).
     unmatched: [{"name", "kind", "reason"}], reason "no match" or "TMDB unavailable"."""
     items = list(titles.items())
     offset = max(0, offset)
@@ -165,12 +165,12 @@ def match(titles, workers=6, offset=0):
                 unmatched.append({"name": key, "kind": "show" if show else "movie",
                                   "reason": err or "no match"})
             continue
-        m = by_id.get(hit["tmdb_id"])
+        m = by_id.get((hit["tmdb_id"], hit["type"]))
         if m:
             m["seconds"] += t["seconds"]
             m["last"] = max(filter(None, [m["last"], t["last"]]), default=None)
             continue
-        by_id[hit["tmdb_id"]] = {
+        by_id[hit["tmdb_id"], hit["type"]] = {
             "tmdb_id": hit["tmdb_id"], "name": hit["title"], "kind": hit["type"],
             "year": hit["year"],
             "genres": hit["genre"].split("/") if hit.get("genre") else [],

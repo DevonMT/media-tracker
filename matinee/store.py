@@ -305,34 +305,33 @@ def reviews_of(title_id, viewer_id):
 
 def upsert_title(tmdb_id, kind, name, year, genres=None, runtime=None,
                  overview=None, poster=None):
-    """One row per film, ever. Matched on the TMDB id where there is one,
-    because two people typing the same name must land on the same row.
+    """One row per film or show, ever. Matched on the TMDB id and the kind
+    where there is an id, because two people typing the same name must land on
+    the same row, and TMDB numbers films and shows separately (#1399).
 
     A ROW THAT EXISTS IS NEVER REWRITTEN. A title is shared by everyone who
     has it, and this used to set the name and year (and any genres, overview
     or poster sent) on every call, so one member posting /add with an existing
     tmdb_id renamed the film in everybody's library (#1375). Now an existing
-    TMDB row only has its EMPTY fields filled, and only by a caller naming
-    the same kind (TMDB numbers films and shows separately, so the other
-    kind's details belong to a different title). Its name and kind are never
+    TMDB row only has its EMPTY fields filled. Its name and kind are never
     touched. A local row that exists is returned as it is: what a local title
     says was typed by whoever made it, and nobody else's request adds to it.
     Callers still must not pass what a form sent for a TMDB title: see
     app._tmdb_title.
     """
     genres = [g for g in (genres or []) if g]
-    found = _same_title(tmdb_id, name, year)
+    found = _same_title(tmdb_id, kind, name, year)
     if not found:
         tid = new_id()
         # DO NOTHING on any conflict: two people adding the same film in the
         # same moment both pass the lookup, and the second lands on the first's
-        # row instead of a 500 from the unique tmdb_id.
+        # row instead of a 500 from the unique (tmdb_id, kind).
         if x("""INSERT INTO title (id,tmdb_id,kind,name,year,genres,runtime,overview,poster)
                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
              (tid, tmdb_id, kind, name, year, genres, runtime, overview or None,
               poster or None)):
             return tid
-        found = _same_title(tmdb_id, name, year)
+        found = _same_title(tmdb_id, kind, name, year)
         if not found:
             raise RuntimeError("title %r was neither added nor found" % (tmdb_id or name))
     if not tmdb_id:
@@ -348,17 +347,17 @@ def upsert_title(tmdb_id, kind, name, year, genres=None, runtime=None,
     return found["id"]
 
 
-def _same_title(tmdb_id, name, year):
+def _same_title(tmdb_id, kind, name, year):
     if tmdb_id:
-        return q("SELECT id FROM title WHERE tmdb_id=%s", (tmdb_id,), one=True)
+        return q("SELECT id FROM title WHERE tmdb_id=%s AND kind=%s", (tmdb_id, kind), one=True)
     return q("""SELECT id FROM title WHERE tmdb_id IS NULL
                  AND lower(name)=lower(%s) AND year IS NOT DISTINCT FROM %s""",
              (name, year), one=True)
 
 
-def title_by_tmdb(tmdb_id):
-    """The row already holding this TMDB id, or None."""
-    found = q("SELECT id FROM title WHERE tmdb_id=%s", (tmdb_id,), one=True) if tmdb_id else None
+def title_by_tmdb(tmdb_id, kind):
+    """The row already holding this TMDB id for this kind, or None."""
+    found = _same_title(tmdb_id, kind, None, None) if tmdb_id else None
     return found["id"] if found else None
 
 
@@ -387,14 +386,15 @@ def ensure_review(user_id, title_id, watched_at=None):
 
 
 def reviewed_tmdb_ids(user_id, tmdb_ids):
-    """Which of these TMDB ids you already have an opinion on, so an import
-    shows them as already in your library instead of offering them again."""
+    """Which of these TMDB ids you already have an opinion on, as (id, kind)
+    pairs, so an import shows them as already in your library instead of
+    offering them again. Pairs, because one number is a film and a show."""
     if not tmdb_ids:
         return set()
-    rows = q("""SELECT t.tmdb_id FROM title t JOIN review r ON r.title_id = t.id
+    rows = q("""SELECT t.tmdb_id, t.kind FROM title t JOIN review r ON r.title_id = t.id
                  WHERE r.user_id=%s AND t.tmdb_id = ANY(%s)""",
              (user_id, list(tmdb_ids)))
-    return {r["tmdb_id"] for r in rows}
+    return {(r["tmdb_id"], r["kind"]) for r in rows}
 
 
 def set_review(user_id, title_id, rating=None, liked=None, notes=None,
@@ -547,13 +547,13 @@ def seed_titles(user_id, limit=5):
 
 
 def seen_tmdb_ids(user_id):
-    """TMDB ids of what this person has reviewed or dismissed, which a name
-    match can miss when TMDB spells a title differently from the library."""
-    rows = q("""SELECT t.tmdb_id FROM title t WHERE t.tmdb_id IS NOT NULL
+    """(TMDB id, kind) of what this person has reviewed or dismissed, which a
+    name match can miss when TMDB spells a title differently from the library."""
+    rows = q("""SELECT t.tmdb_id, t.kind FROM title t WHERE t.tmdb_id IS NOT NULL
                    AND (EXISTS (SELECT 1 FROM review r WHERE r.title_id=t.id AND r.user_id=%s)
                      OR EXISTS (SELECT 1 FROM title_dismissed d WHERE d.title_id=t.id AND d.user_id=%s))""",
              (user_id, user_id))
-    return {r["tmdb_id"] for r in rows}
+    return {(r["tmdb_id"], r["kind"]) for r in rows}
 
 
 def taste_profile(user_id, limit=40):

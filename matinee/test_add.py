@@ -131,6 +131,18 @@ class Add(unittest.TestCase):
         self.add(tmdb_id=str(KNIVES_OUT), rating="2")
         self.store.set_review.assert_called_once_with("member", "knives-out-id", 2, False, None)
 
+    def test_the_lookup_is_for_the_kind_asked_for(self):
+        """#1399: the film with this number is here, the show isn't. Adding the
+        show must not come back with the film."""
+        self.store.title_by_tmdb.side_effect = lambda i, k: "the-film" if (i, k) == (KNIVES_OUT, "movie") else None
+        self.details.return_value = dict(FROM_TMDB, title="Show 546554", type="show")
+        self.store.upsert_title.return_value = "the-show"
+        r = self.add(tmdb_id=str(KNIVES_OUT), kind="show")
+        self.assertTrue(r.headers["location"].endswith("/title/the-show"))
+        self.assertEqual(self.store.upsert_title.call_args.args[:3], (KNIVES_OUT, "show", "Show 546554"))
+        r = self.add(tmdb_id=str(KNIVES_OUT), kind="movie")
+        self.assertTrue(r.headers["location"].endswith("/title/the-film"))
+
     def test_the_search_results_post_only_which_title(self):
         hit = {"tmdb_id": 66732, "title": "Stranger Things", "type": "show",
                "genre": "Drama", "year": 2016, "overview": "A town."}
@@ -205,6 +217,7 @@ class ImportRows(unittest.TestCase):
         self.assertIn("Filed 1 as seen", r.text)
         self.store.upsert_title.assert_not_called()
         self.assertEqual(self.store.ensure_review.call_args.args[:2], ("member", "knives-out-id"))
+        self.store.title_by_tmdb.assert_called_once_with(KNIVES_OUT, "movie")
 
     def test_numbers_and_nesting_json_allows_are_not_a_500(self):
         r = self.confirm('{"tmdb_id": 1e999, "name": "x"}', "[" * 100000 + "]" * 100000,
@@ -243,7 +256,7 @@ class FakeTitles:
     def q(self, sql, args=(), one=False):
         self.sql.append(sql)
         if "tmdb_id=%s" in sql:
-            found = [r for r in self.rows if r["tmdb_id"] == args[0]]
+            found = [r for r in self.rows if (r["tmdb_id"], r["kind"]) == tuple(args)]
         else:
             found = [r for r in self.rows if r["tmdb_id"] is None
                      and r["name"].lower() == args[0].lower() and r["year"] == args[1]]
@@ -271,15 +284,25 @@ class StoreNeverRewrites(unittest.TestCase):
 
     def test_an_existing_tmdb_row_keeps_its_id_and_gets_no_insert(self):
         db = self.fake([self.UP])
-        tid = realstore.upsert_title(14160, "show", "Renamed", 1901, ["Nonsense"], 1, "Replaced", "/x.jpg")
+        tid = realstore.upsert_title(14160, "movie", "Renamed", 1901, ["Nonsense"], 1, "Replaced", "/x.jpg")
         self.assertEqual(tid, "up-id")
         self.assertFalse([s for s in db.sql if "INSERT" in s])
+
+    def test_the_other_kind_with_the_same_number_is_another_title(self):
+        """TMDB numbers films and shows separately (#1399)."""
+        db = self.fake([self.UP])
+        tid = realstore.upsert_title(14160, "show", "Show 14160", 2001)
+        self.assertNotEqual(tid, "up-id")
+        self.assertEqual([(r["kind"], r["name"]) for r in db.rows], [("movie", "Up"), ("show", "Show 14160")])
+        self.assertFalse([s for s in db.sql if "UPDATE" in s])
+        self.assertEqual(realstore.title_by_tmdb(14160, "show"), tid)
+        self.assertEqual(realstore.title_by_tmdb(14160, "movie"), "up-id")
 
     def test_no_statement_can_set_a_name_or_a_kind_or_replace_a_value(self):
         """Read off the SQL: the only UPDATE fills a column from its own value
         first, and never names `name`, `kind` or `tmdb_id` on its left."""
         db = self.fake([self.UP])
-        realstore.upsert_title(14160, "show", "Renamed", 1901, ["Nonsense"], 1, "Replaced", "/x.jpg")
+        realstore.upsert_title(14160, "movie", "Renamed", 1901, ["Nonsense"], 1, "Replaced", "/x.jpg")
         realstore.upsert_title(None, "movie", "Fresh", 2020)
         updates = [s for s in db.sql if "UPDATE" in s]
         self.assertEqual(len(updates), 1)
@@ -307,10 +330,10 @@ class StoreNeverRewrites(unittest.TestCase):
         db = self.fake([self.UP])
         seen = []
         mock.patch.object(realstore, "x", lambda sql, args=(): seen.append((sql, args)) or 1).start()
-        realstore.upsert_title(14160, "show", "Up", 2009)
+        realstore.upsert_title(14160, "movie", "Up", 2009)
         sql, args = seen[0]
         self.assertTrue(sql.rstrip().endswith("WHERE id=%s AND kind=%s"))
-        self.assertEqual(args[-2:], ("up-id", "show"))
+        self.assertEqual(args[-2:], ("up-id", "movie"))
 
     def test_a_new_title_is_inserted_once(self):
         db = self.fake()
@@ -335,9 +358,9 @@ class StoreNeverRewrites(unittest.TestCase):
 
     def test_title_by_tmdb(self):
         self.fake([self.UP])
-        self.assertEqual(realstore.title_by_tmdb(14160), "up-id")
-        self.assertIsNone(realstore.title_by_tmdb(1))
-        self.assertIsNone(realstore.title_by_tmdb(None))
+        self.assertEqual(realstore.title_by_tmdb(14160, "movie"), "up-id")
+        self.assertIsNone(realstore.title_by_tmdb(1, "movie"))
+        self.assertIsNone(realstore.title_by_tmdb(None, "movie"))
 
 
 if __name__ == "__main__":

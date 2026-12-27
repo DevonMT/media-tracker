@@ -32,8 +32,12 @@ DO $$
 BEGIN
   INSERT INTO title (id,tmdb_id,kind,name) VALUES ('dupe',1234,'movie','The Thing');
   RAISE EXCEPTION 'FAIL  a duplicate tmdb_id was accepted';
-EXCEPTION WHEN unique_violation THEN RAISE NOTICE '  PASS  one row per tmdb id';
+EXCEPTION WHEN unique_violation THEN RAISE NOTICE '  PASS  one row per tmdb id and kind';
 END $$;
+-- TMDB numbers shows separately, so show 1234 is a different title (#1399).
+INSERT INTO title (id,tmdb_id,kind,name) VALUES ('t5',1234,'show','Show 1234');
+SELECT expect('a film and a show with one number are two titles',
+  (SELECT count(*)::text FROM title WHERE tmdb_id=1234), '2');
 
 -- 4. A title with no TMDB match is allowed, and more than one of them.
 INSERT INTO title (id,tmdb_id,kind,name) VALUES ('t4',NULL,'show','Another Unmatched');
@@ -74,7 +78,7 @@ SELECT expect('...their shares',
 SELECT expect('...and their vetoes',
   (SELECT count(*)::text FROM taste_rule WHERE user_id='gran'), '0');
 SELECT expect('...but not the titles',
-  (SELECT count(*)::text FROM title), '4');
+  (SELECT count(*)::text FROM title), '5');
 
 -- 9. Ratings outside 1-5 are refused rather than stored and averaged.
 DO $$

@@ -152,6 +152,15 @@ class Match(unittest.TestCase):
         for want in ("The Gray Man", "Stranger Things", "Maid", "Dune: Part Two", "Bluey"):
             self.assertIn(want, names)
 
+    def test_a_film_and_a_show_with_one_number_stay_two(self):
+        """#1399: TMDB numbers them separately."""
+        hits = {"Alpha": "movie", "Beta": "show"}
+        with mock.patch.object(netflix.tmdb, "find_match", side_effect=lambda n, y, k: {
+                "tmdb_id": 7, "title": n, "type": hits[n], "year": 2020} if n in hits else None):
+            matched, _, _ = netflix.match(netflix.parse(
+                "Title,Date\nAlpha,9/30/26\nBeta,9/29/26\n")[0])
+        self.assertEqual([(m["name"], m["kind"]) for m in matched], [("Alpha", "movie"), ("Beta", "show")])
+
     def test_a_loose_tmdb_hit_is_not_trusted(self):
         """"Up" came back as "Upgrade". Marking Upgrade as seen would hide a
         film nobody watched, so it is listed for review instead."""
@@ -188,7 +197,7 @@ class Flow(unittest.TestCase):
     def setUp(self):
         self.store = mock.patch.object(appmod, "store").start()
         self.store.person_by_email.return_value = {"id": "u1", "email": "d@x", "name": "Devon"}
-        self.store.reviewed_tmdb_ids.return_value = {66732}   # already own Stranger Things
+        self.store.reviewed_tmdb_ids.return_value = {(66732, "show")}   # already own Stranger Things
         self.store.title_by_name.return_value = None
         self.store.upsert_title.side_effect = lambda *a, **k: "t-%s" % (a[0] or a[2])
         mock.patch.object(netflix.tmdb, "find_match", side_effect=fake_find_match).start()
@@ -209,6 +218,11 @@ class Flow(unittest.TestCase):
         self.assertNotIn("Upgrade", r.text)
         self.store.upsert_title.assert_not_called()
         self.store.ensure_review.assert_not_called()
+
+    def test_having_the_film_with_its_number_does_not_hide_a_show(self):
+        self.store.reviewed_tmdb_ids.return_value = {(66732, "movie")}
+        r = self.upload()
+        self.assertIn("Stranger Things", " ".join(ticked(r.text)))
 
     def test_a_non_netflix_file_gets_a_sentence(self):
         r = self.client.post("/import", headers=self.h, data={},

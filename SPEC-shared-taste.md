@@ -32,14 +32,15 @@ Everything below follows from separating the two.
 -- A title. One row per film or show, ever, for everybody.
 CREATE TABLE title (
   id        text PRIMARY KEY,
-  tmdb_id   int UNIQUE,          -- the identity; see below
+  tmdb_id   int,                 -- the identity, with kind; see below
   kind      text CHECK (kind IN ('movie','show')),
   name      text NOT NULL,
   year      int,
   genres    text[],
   runtime   int,
   overview  text,
-  poster    text
+  poster    text,
+  UNIQUE (tmdb_id, kind)         -- TMDB numbers films and shows separately
 );
 
 -- What ONE PERSON thinks of it. The thing that did not exist.
