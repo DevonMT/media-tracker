@@ -13,7 +13,8 @@ from unittest import mock
 from matinee import repair
 
 # What TMDB calls number 7 and number 8, as each kind.
-TMDB = {(7, "movie"): "Alpha", (7, "show"): "Beta", (8, "movie"): "Gamma"}
+TMDB = {(7, "movie"): "Alpha", (7, "show"): "Beta", (8, "movie"): "Gamma",
+        (9, "show"): "\u5225\u306e\u756a\u7d44"}
 
 
 class FixKinds(unittest.TestCase):
@@ -31,7 +32,7 @@ class FixKinds(unittest.TestCase):
         self.addCleanup(mock.patch.stopall)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            did = repair.fix_kinds(write)
+            did, self.twins = repair.fix_kinds(write)
         return did, out.getvalue(), [c.args[1] for c in self.store.x.call_args_list]
 
     def test_a_right_row_is_left_alone(self):
@@ -54,7 +55,15 @@ class FixKinds(unittest.TestCase):
     def test_a_twin_is_reported_and_no_unique_rule_is_hit(self):
         did, out, writes = self.run_it(("a", 7, "show", "Alpha"), twin="real-alpha")
         self.assertEqual((did, writes), (0, []))
-        self.assertIn("TWIN", out)
+        self.assertEqual(self.twins, 1)
+        # The old row holds the ratings, so it is the one to keep.
+        self.assertIn("keep=a drop=real-alpha", out)
+
+    def test_a_name_with_no_latin_letters_never_matches(self):
+        """Two Japanese titles both compare as "", which is not the same name."""
+        did, out, writes = self.run_it(("a", 9, "movie", "\u6620\u753b"))
+        self.assertEqual((did, writes), (0, []))
+        self.assertIn("NOT CHECKED", out)
 
     def test_tmdb_down_changes_nothing(self):
         did, out, writes = self.run_it(("a", 7, "show", "Alpha"), down=True)

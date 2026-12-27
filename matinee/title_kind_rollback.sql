@@ -1,7 +1,9 @@
 -- Undo title_kind.sql: tmdb_id unique on its own again (#1399).
 --
 -- Backing out the CODE does not need this. The code from before #1399 runs on
--- the new shape, so deploy the old commit and leave the table alone. This is
+-- the new shape, so deploy the old commit and leave the table alone. Once a film
+-- and a show share a number, that code picks either row for it, so a rating can
+-- land on the wrong one: the old bug, for those numbers only. This file is
 -- for wanting the old rule itself back, and only once the old code is live.
 --
 -- It refuses, changing nothing, while a film and a show share a number: the old

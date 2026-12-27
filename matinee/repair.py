@@ -58,14 +58,18 @@ def by_name(name):
 
 
 def named(tmdb_id, kind, name):
-    """Whether TMDB's title with this number and kind has this name."""
-    d = tmdb.fetch_details(tmdb_id, kind)
-    return bool(d) and tmdb._norm_for_match(d["title"]) == tmdb._norm_for_match(name)
+    """Whether TMDB's title with this number and kind has this name.
+
+    Never for a name the comparison can't read: it keeps only a-z and 0-9, so
+    any two titles in Japanese would be the same empty string."""
+    want = tmdb._norm_for_match(name)
+    d = tmdb.fetch_details(tmdb_id, kind) if want else None
+    return bool(d) and tmdb._norm_for_match(d["title"]) == want
 
 
 def fix_kinds(write):
-    """Problem 4. Returns how many rows it changed, or would."""
-    did = unsure = 0
+    """Problem 4. Returns (rows it changed or would, twins left for a person)."""
+    did = unsure = twins = 0
     for t in store.q("SELECT id, tmdb_id, kind, name FROM title WHERE tmdb_id IS NOT NULL ORDER BY name"):
         other = "movie" if t["kind"] == "show" else "show"
         try:
@@ -80,9 +84,14 @@ def fix_kinds(write):
             print("  NOT CHECKED  %s: TMDB %s %s has another name, or didn't answer"
                   % (t["name"][:44], t["kind"], t["tmdb_id"]))
             continue
-        if store.title_by_tmdb(t["tmdb_id"], other):
-            print("  TWIN   %s is also here as a %s: merge this %s into it"
-                  % (t["name"][:44], other, t["kind"]))
+        twin = store.title_by_tmdb(t["tmdb_id"], other)
+        if twin:
+            # This row is the older one and has the ratings. An import can leave
+            # an empty review on the twin, and a merge keeps the survivor's
+            # review, so the twin must be the one that goes.
+            twins += 1
+            print("  TWIN   %s is also here as a %s. Merge with keep=%s drop=%s, then run this again."
+                  % (t["name"][:44], other, t["id"], twin))
             continue
         print("  KIND   %-46s %s -> %s" % (t["name"][:44], t["kind"], other))
         did += 1
@@ -90,12 +99,13 @@ def fix_kinds(write):
             store.x("UPDATE title SET kind=%s WHERE id=%s", (other, t["id"]))
     if unsure:
         print("  %d title(s) not checked, and left alone" % unsure)
-    return did
+    return did, twins
 
 
 def main():
     write = "--write" in sys.argv
-    did = 0
+    # First, so the lookups below find a title under its right kind.
+    did, twins = fix_kinds(write)
 
     for stored, real, year, kind in MATCH:
         t = by_name(stored)
@@ -147,14 +157,14 @@ def main():
                             (keep_rating, r["user_id"], keep["id"]))
             store.merge_titles(keep["id"], dup["id"])
 
-    did += fix_kinds(write)
-
     print("")
-    if not did:
+    if twins:
+        print("  %d twin(s) to merge by hand." % twins)
+    if not did and not twins:
         print("  nothing to do -- already repaired.")
-    elif write:
+    elif did and write:
         print("  %d change(s) written." % did)
-    else:
+    elif did:
         print("  %d change(s) pending. Re-run with --write." % did)
     return 0
 

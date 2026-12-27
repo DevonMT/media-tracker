@@ -2,8 +2,10 @@
 
 Reads warehouse.movie.* and writes platform.*. NOTHING IS DELETED: the old
 tables stay exactly as they are, so this can be run, inspected, and run again.
-Idempotent by natural key -- tmdb id and kind where there is one, name+year where there
-is not -- so a second run updates rather than duplicating.
+Idempotent by natural key -- tmdb id and kind where there is one, name+year
+where there is not -- so a second run updates rather than duplicating. On a
+database filled before #1399 run matinee.repair first: a row it filed as the
+wrong kind would not be found, and would gain a twin.
 
     python -m matinee.migrate            # dry run: says what it would do
     python -m matinee.migrate --write    # do it
