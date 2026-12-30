@@ -8,7 +8,8 @@ fill and empty, which must be named matinee_ck*) and makes a LOGIN role
 matinee_ck_<random> there, drops it at the end. The platform's real grant step
 is proved on a copy of production by devondoes' check-migration; this proves
 the grant list is enough for the app, by running the app's own functions.
-It also runs title_kind.sql and its rollback over the old shape first (#1399).
+It also runs title_kind.sql (#1399) and own_services.sql (#275) and their
+rollbacks over the old shapes first.
 
 The recipe on the mini, from a folder holding matinee/, db.py, ai.py and tmdb.py:
     docker run -d --rm --name pgmt --network none -e POSTGRES_PASSWORD=x \\
@@ -178,6 +179,72 @@ def check_title_kind(a):
     a.execute("DELETE FROM title")
 
 
+def check_own_services(a):
+    """own_services.sql and its rollback: the shared list becomes the owner's, and nobody else's ever does."""
+    def rows(cols="user_id, name, active, monthly_cost::text, can_rent"):
+        a.execute("SELECT id, %s FROM watch_platform ORDER BY id" % cols)
+        return a.fetchall()
+
+    def attempt(name, owner):
+        a.execute("SELECT set_config('matinee.owner', %s, false)", (owner,))
+        got = code_of(lambda: run_file(a, name))
+        if got != "ok":
+            a.execute("ROLLBACK")
+        return got
+
+    def uniques():
+        a.execute("""SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint
+                      WHERE conrelid = 'public.watch_platform'::regclass AND contype = 'u'""")
+        return a.fetchall()
+
+    def shape():
+        a.execute("""SELECT column_name, data_type, is_nullable FROM information_schema.columns
+                      WHERE table_schema = 'public' AND table_name = 'watch_platform' ORDER BY 1""")
+        cols = a.fetchall()
+        a.execute("""SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint
+                      WHERE conrelid = 'public.watch_platform'::regclass ORDER BY 1""")
+        return cols, a.fetchall()
+
+    plain = "name, active, monthly_cost::text, can_rent"
+    old_u = [("watch_platform_name_key", "UNIQUE (name)")]
+    fresh = shape()
+    a.execute("""DROP TABLE watch_platform;
+        CREATE TABLE watch_platform (id text PRIMARY KEY, name text NOT NULL UNIQUE, active boolean NOT NULL DEFAULT true,
+          monthly_cost numeric(8,2) NOT NULL DEFAULT 0, can_rent boolean NOT NULL DEFAULT false);
+        INSERT INTO watch_platform VALUES ('w1','Netflix',true,15.49,false), ('w2','Digital Rental',true,0,true),
+          ('w3','Peacock',false,7.99,false);
+        INSERT INTO "user" (id, email, name) VALUES ('own','Own@x.test','Own'), ('gran','gran@x.test','Gran')""")
+    before = rows(plain)
+    for owner in ("", "nobody@x.test"):
+        got = attempt("own_services.sql", owner)
+        check("own_services.sql refuses owner %r, changing nothing" % owner,
+              got == "P0001" and rows(plain) == before and uniques() == old_u, got)
+    got = attempt("own_services.sql", "own@X.test")
+    mine = [(r[0], "own") + r[1:] for r in before]
+    check("own_services.sql gives every row to the owner, otherwise unchanged", got == "ok" and rows() == mine, (got, rows()))
+    check("the migrated table has schema.sql's shape", shape() == fresh, (shape(), fresh))
+    a.execute("INSERT INTO watch_platform (id, user_id, name) VALUES ('g1','gran','Netflix'), ('g2','gran','Hulu')")
+    both = rows()
+    for owner in ("own@x.test", "gran@x.test", ""):
+        got = attempt("own_services.sql", owner)
+        check("own_services.sql again with owner %r moves nobody's services" % owner, got == "ok" and rows() == both, got)
+    got = attempt("own_services_rollback.sql", "")
+    check("the rollback refuses with no owner, changing nothing", got == "P0001" and rows() == both, got)
+    for label in ("own_services_rollback.sql", "own_services_rollback.sql, again"):
+        got = attempt("own_services_rollback.sql", "own@x.test")
+        a.execute("SELECT user_id, name FROM watch_platform_people ORDER BY 2")
+        kept = a.fetchall()
+        check(label + ": the owner's list is back and the others' are set aside", got == "ok" and rows(plain) == before
+              and uniques() == old_u and kept == [("gran", "Hulu"), ("gran", "Netflix")], (got, rows(plain), kept))
+    got = attempt("own_services.sql", "own@x.test")
+    check("own_services.sql after a rollback", got == "ok" and rows() == mine and shape() == fresh, got)
+    a.execute("""INSERT INTO watch_platform (id, user_id, name) VALUES ('g1','gran','Hulu');
+                 DELETE FROM "user" WHERE id = 'gran'""")
+    check("deleting a person takes their services and nobody else's", rows() == mine, rows())
+    a.execute("""DROP TABLE watch_platform_people; DELETE FROM "user" """)
+    a.execute("SELECT set_config('matinee.owner', '', false)")
+
+
 def main():
     admin = psycopg2.connect(ADMIN_DSN)
     admin.autocommit = True
@@ -192,6 +259,7 @@ def main():
     with open(os.path.join(HERE, "schema.sql")) as fh:
         a.execute(fh.read())
     check_title_kind(a)
+    check_own_services(a)
     a.execute("REVOKE CREATE ON SCHEMA public FROM PUBLIC")
     a.execute("CREATE ROLE %s LOGIN PASSWORD %%s NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT" % role, (password,))
     a.execute(GRANTS.format(db=db, role=role))
@@ -244,10 +312,12 @@ def main():
         ("seen_by", lambda: store.seen_by(["me"])),
         ("seen_tmdb_ids", lambda: store.seen_tmdb_ids("me")),
         ("undismiss", lambda: store.undismiss("me", store.title_by_name("Home Video"))),
-        ("set_platform", lambda: store.set_platform("Netflix", True, 15.49, False)),
-        ("set_platform (update)", lambda: store.set_platform("Netflix", False, 15.49, True)),
-        ("platforms", lambda: store.platforms()),
-        ("platforms (active)", lambda: store.platforms(True)),
+        ("set_platform", lambda: store.set_platform("me", "Netflix", True, 15.49, False)),
+        ("set_platform (update)", lambda: store.set_platform("me", "netflix", False, 15.49, True)),
+        ("drop_platform", lambda: store.drop_platform("me", "Nothing")),
+        ("platforms", lambda: store.platforms("me")),
+        ("platforms (active)", lambda: store.platforms("me", True)),
+        ("services_for", lambda: store.services_for("me", ["me", "pal"])),
         ("save_suggestion", lambda: store.save_suggestion(
             {"name": "Coco", "year": 2017, "kind": "movie", "floor": 4.0, "scores": {"me": 4.5}},
             ["me", "pal"], "pal", "me")),
@@ -308,6 +378,27 @@ def main():
                                    "runtime": None, "overview": None, "poster": None}, title_row(local))
     n = store.q("SELECT count(*) AS n FROM title WHERE tmdb_id IN (546554, 66732) OR lower(name) = 'holiday tape'", one=True)["n"]
     check("upsert_title: no twins were made", n == 4, n)
+
+    # #275: everyone has their own services, and only a taste share lets them be counted.
+    store.set_platform("pal", "Peacock", True, 7.99, False)
+    store.set_platform("pal", "Hulu", False, 9, False)
+    store.set_platform("far", "Max", True, 1, True)
+    names = lambda who: [(r["name"], r["active"]) for r in store.platforms(who)]
+    check("#275: a second save in another case updates the one row", names("me") == [("Netflix", False)], names("me"))
+    store.set_platform("me", "Netflix", True, 15.49, False)
+    counted = lambda viewer, ids: [(r["user_id"], r["name"]) for r in store.services_for(viewer, ids)]
+    check("#275: no share, so only your own are counted", counted("me", ["me", "pal", "far"]) == [("me", "Netflix")],
+          counted("me", ["me", "pal", "far"]))
+    store.share("pal", "me", "blend")
+    check("#275: a share counts their active ones, and one-way only",
+          (counted("me", ["me", "pal", "far"]), counted("pal", ["me", "pal"]))
+          == ([("me", "Netflix"), ("pal", "Peacock")], [("pal", "Peacock")]), counted("me", ["me", "pal", "far"]))
+    check("#275: what somebody pays is not in the row", set(store.services_for("me", ["pal"])[0]) == {"user_id", "name", "can_rent"})
+    store.set_platform("me", "Peacock", False, 0, True)
+    store.drop_platform("me", "Hulu")
+    check("#275: changing or removing yours leaves theirs alone",
+          names("pal") == [("Hulu", False), ("Peacock", True)] and names("me") == [("Netflix", True), ("Peacock", False)],
+          (names("me"), names("pal")))
 
     # Every store function was called above, so a new one shows up here.
     called = {label.split(" ")[0] for label, _ in calls}

@@ -21,6 +21,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import sys
 from datetime import date, datetime
@@ -138,9 +139,9 @@ def is_admin(request):
 
 
 def admin_only(request):
-    """For the few writes that change something EVERYONE shares -- merging two
-    titles, the household's platforms. Being signed in used to be enough, so
-    any friend on a lite grant could merge titles or switch off Netflix."""
+    """For the writes that change something EVERYONE shares, which is merging
+    two titles. Being signed in used to be enough, so any friend on a lite
+    grant could merge titles."""
     who = me(request)
     if not is_admin(request):
         raise HTTPException(status_code=403, detail="Only an admin can change that.")
@@ -152,7 +153,7 @@ def page(request, name, **ctx):
     # Request first: the (name, context) form is the old Starlette signature and
     # newer versions read the context dict as the template name.
     return templates.TemplateResponse(request, name, {
-        "me": who, "variant": variant(request), "is_admin": is_admin(request),
+        "me": who, "variant": variant(request),
         "here": request.url.path, **ctx})
 
 
@@ -199,7 +200,7 @@ def _kept(user_id):
     if not rows:
         return rows
     try:
-        return blend.kept_availability(rows, store.platforms(active_only=True), tmdb)
+        return blend.kept_availability(rows, store.platforms(user_id, active_only=True), tmdb)
     except Exception as exc:  # noqa: BLE001
         print("matinee: kept availability failed: %s" % exc, file=sys.stderr, flush=True)
         return rows
@@ -755,6 +756,26 @@ def stop_share(viewer_id: str, request: Request):
 
 # ── settings ────────────────────────────────────────────────────────────────
 
+# Offered as you type, in TMDB's spelling, so a new person's list matches what
+# TMDB says a title is on. Any other name can still be typed.
+COMMON_SERVICES = ("Amazon Prime Video", "Apple TV", "Disney Plus", "HBO Max", "Hulu",
+                   "Netflix", "Paramount Plus", "Peacock", "Pluto TV", "Tubi TV")
+
+
+def _service(form):
+    """(name, monthly cost, None) from the Settings form, or (None, None, why not)."""
+    name = _text(form, "name")
+    if not re.search(r"[a-z0-9]", name, re.I) or len(name) > 60:
+        return None, None, "Enter the name of a service, up to 60 characters."
+    try:
+        cost = round(float(_text(form, "monthly_cost") or 0), 2)
+    except ValueError:
+        cost = -1
+    if not 0 <= cost <= 9999:   # also false for nan
+        return None, None, "Enter the monthly cost as a number from 0 to 9999, like 15.49."
+    return name, cost, None
+
+
 def _settings_page(request, who, **ctx):
     # A number rule saved before the check that can't be read is skipped by the
     # blend, and the page says so, so the person knows to remove it.
@@ -762,7 +783,7 @@ def _settings_page(request, who, **ctx):
                   and blend.rule_number(r["kind"], r["value"]) is None)
              for r in store.rules(who["id"])]
     return page(request, "settings.html", who=who, rules=rules,
-                platforms=store.platforms(),
+                platforms=store.platforms(who["id"]), common_services=COMMON_SERVICES,
                 runtime_bounds=blend.rule_bounds("max_runtime"),
                 year_bounds=blend.rule_bounds("min_year"), **ctx)
 
@@ -799,11 +820,24 @@ async def drop_rule(request: Request):
 @app.post("/settings/platform")
 async def set_platform(request: Request):
     _check_origin(request)
-    admin_only(request)
+    who = me(request)
     form = await request.form()
-    store.set_platform(form["name"], form.get("active") == "on",
-                       float(form.get("monthly_cost") or 0),
+    name, cost, problem = _service(form)
+    if problem:
+        resp = _settings_page(request, who, service_note=problem)
+        resp.status_code = 400
+        return resp
+    store.set_platform(who["id"], name, form.get("active") == "on", cost,
                        form.get("can_rent") == "on")
+    return RedirectResponse("/settings", status_code=303)
+
+
+@app.post("/settings/platform/drop")
+async def drop_platform(request: Request):
+    _check_origin(request)
+    who = me(request)
+    form = await request.form()
+    store.drop_platform(who["id"], _text(form, "name"))
     return RedirectResponse("/settings", status_code=303)
 
 

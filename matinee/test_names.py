@@ -289,7 +289,7 @@ class ThePrompt(unittest.TestCase):
         st.taste_profile.return_value = []
         st.rules_for.return_value = []
         st.seen_by.return_value = set()
-        st.platforms.return_value = []
+        st.services_for.return_value = []
         st.saved.return_value = []
         prompts = []
 
@@ -314,7 +314,7 @@ class ThePrompt(unittest.TestCase):
             "notes": None} for i in range(6)]
         st.rules_for.return_value = []
         st.seen_by.return_value = set()
-        st.platforms.return_value = []
+        st.services_for.return_value = []
         st.saved.return_value = []
         out = blend.recommend(lambda p, s: {"picks": []}, "me", ["me", "pal"])
         self.assertEqual(out["note"], "Somebody has only a few titles rated, so the "

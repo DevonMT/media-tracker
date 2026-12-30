@@ -88,6 +88,10 @@ def main():
                " AND conname='title_tmdb_id_kind_key'")
     if not nc.fetchone():
         sys.exit("title is still unique on tmdb_id alone; run matinee/title_kind.sql first")
+    nc.execute("SELECT 1 FROM pg_constraint WHERE conrelid='watch_platform'::regclass"
+               " AND conname='watch_platform_user_id_name_key'")
+    if not nc.fetchone():
+        sys.exit("services are still one list for everyone; run matinee/own_services.sql first")
 
     user = owner_id(nc, me)
     print("  reviews will belong to %s" % me)
@@ -191,12 +195,12 @@ def main():
     plats = oc.fetchall()
     for p in plats:
         if write:
-            nc.execute("INSERT INTO watch_platform (id,name,active,monthly_cost,can_rent)"
-                       " VALUES (%s,%s,%s,%s,%s)"
-                       " ON CONFLICT (name) DO UPDATE SET"
+            nc.execute("INSERT INTO watch_platform (id,user_id,name,active,monthly_cost,can_rent)"
+                       " VALUES (%s,%s,%s,%s,%s,%s)"
+                       " ON CONFLICT (user_id,name) DO UPDATE SET"
                        "   active=EXCLUDED.active, monthly_cost=EXCLUDED.monthly_cost,"
                        "   can_rent=EXCLUDED.can_rent",
-                       (str(uuid.uuid4()), p["name"], bool(p["active"]),
+                       (str(uuid.uuid4()), user, p["name"], bool(p["active"]),
                         p["monthly_cost"] or 0, bool(p["can_rent"])))
 
     oc.execute("SELECT * FROM movie.settings")
@@ -235,7 +239,7 @@ def main():
         print("")
     print("  titles:     %d matched to TMDB, %d carried as local" % (matched, unmatched))
     print("  dismissed:  %d" % dismissed)
-    print("  also:       %d platforms, %d settings, %d saved suggestions"
+    print("  also:       %d services, %d settings, %d saved suggestions"
           % (len(plats), len(setts), len(saved)))
     if write:
         new.commit()

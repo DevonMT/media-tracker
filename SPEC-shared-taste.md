@@ -169,6 +169,15 @@ judgement call — so it is a mode, not a rule: *exclude anything anyone has
 seen* / *allow rewatches*. The current app's `exclusions` table collapses this
 into one global answer.
 
+**Services are per person, and in a group anybody's counts** (#275, 2026-12-30).
+Each person sets where they can watch. People picking together watch together,
+so one of them having a service is enough: a group's picks are filtered to the
+services of everyone in it, taken together. This is the opposite direction from
+a veto on purpose, because a missing subscription is not an objection.
+Somebody's services are counted, never shown: a card names the asker's own
+service, and for a title on none of theirs it lists everywhere it streams. With
+no services from anybody, nothing is filtered out by service.
+
 ---
 
 ## 5. What carries over from Mise, and what must not

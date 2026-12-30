@@ -210,7 +210,7 @@ class BlendKeepsOtherPeoplesNotesPrivate(unittest.TestCase):
             "rating": 5, "notes": "MY-NOTE" if uid == "me" else "PALS-PRIVATE-NOTE"}]
         st.rules_for.return_value = []
         st.seen_by.return_value = set()
-        st.platforms.return_value = []
+        st.services_for.return_value = []
         st.saved.return_value = []
         prompts = []
 

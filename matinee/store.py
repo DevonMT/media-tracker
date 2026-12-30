@@ -436,7 +436,7 @@ def merge_titles(keep_id, drop_id):
     x("DELETE FROM title WHERE id=%s", (drop_id,))
 
 
-# ── vetoes, dismissals, platforms ───────────────────────────────────────────
+# ── vetoes, dismissals, services ───────────────────────────────────────────
 
 def rules(user_id):
     return q("SELECT kind, value FROM taste_rule WHERE user_id=%s ORDER BY kind, value",
@@ -489,17 +489,45 @@ def seen_by(user_ids):
     return {r["n"] for r in rows}
 
 
-def platforms(active_only=False):
-    where = " WHERE active" if active_only else ""
-    return q("SELECT * FROM watch_platform" + where + " ORDER BY lower(name)")
+def platforms(user_id, active_only=False):
+    """One person's own streaming services (#275). Pass the person asking:
+    anybody else's go through services_for, which checks they share with you."""
+    return q("""SELECT name, active, monthly_cost, can_rent FROM watch_platform
+                 WHERE user_id=%s""" + (" AND active" if active_only else "") +
+             " ORDER BY lower(name)", (user_id,))
 
 
-def set_platform(name, active, monthly_cost, can_rent):
-    return x("""INSERT INTO watch_platform (id,name,active,monthly_cost,can_rent)
-                VALUES (%s,%s,%s,%s,%s)
-                ON CONFLICT (name) DO UPDATE SET active=EXCLUDED.active,
+def services_for(viewer_id, user_ids):
+    """The active services of the people in a pick, a row per person and service.
+
+    Yours, and those of people who share their taste with you: the share is
+    checked here in SQL, so an id a browser sent can't reach anybody else's.
+    Only for working out a pick. Never show these as theirs, and what they pay
+    is never read."""
+    if not user_ids:
+        return []
+    return q("""SELECT w.user_id, w.name, w.can_rent FROM watch_platform w
+                 WHERE w.active AND w.user_id = ANY(%s)
+                   AND (w.user_id = %s OR EXISTS (
+                          SELECT 1 FROM taste_share s
+                           WHERE s.owner_id = w.user_id AND s.viewer_id = %s))
+                 ORDER BY lower(w.name)""",
+             (list(user_ids), viewer_id, viewer_id))
+
+
+def set_platform(user_id, name, active, monthly_cost, can_rent):
+    """Add or change one of your own. "netflix" lands on your "Netflix"."""
+    had = q("""SELECT name FROM watch_platform WHERE user_id=%s AND lower(name)=lower(%s)
+                ORDER BY (name=%s) DESC LIMIT 1""", (user_id, name, name), one=True)
+    return x("""INSERT INTO watch_platform (id,user_id,name,active,monthly_cost,can_rent)
+                VALUES (%s,%s,%s,%s,%s,%s)
+                ON CONFLICT (user_id, name) DO UPDATE SET active=EXCLUDED.active,
                   monthly_cost=EXCLUDED.monthly_cost, can_rent=EXCLUDED.can_rent""",
-             (new_id(), name, active, monthly_cost, can_rent))
+             (new_id(), user_id, had["name"] if had else name, active, monthly_cost, can_rent))
+
+
+def drop_platform(user_id, name):
+    return x("DELETE FROM watch_platform WHERE user_id=%s AND name=%s", (user_id, name))
 
 
 # ── suggestions ─────────────────────────────────────────────────────────────

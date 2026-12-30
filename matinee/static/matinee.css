@@ -107,6 +107,9 @@ details.form[open] > summary::before { content: '\2212\00a0'; }
 .rowitem .grow { flex: 1 1 220px; min-width: 0; display: grid; gap: 1px; }
 .rowitem .grow > a { padding: 6px 0; margin: -6px 0; }
 .rowitem.dim { opacity: .55; }
+.rowitem .service { display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
+  flex: 1 1 260px; min-width: 0; }
+.rowitem .cost input { width: 76px; height: auto; }
 
 .chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .chip { font-size: 11.5px; border: 1px solid var(--line); border-radius: 7px;

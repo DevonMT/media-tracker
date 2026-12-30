@@ -91,14 +91,17 @@ CREATE TABLE IF NOT EXISTS title_dismissed (
   PRIMARY KEY (user_id, title_id)
 );
 
--- Where you can watch things. Shared, not per-person: a subscription is a fact
--- about the household, not a taste.
+-- Where ONE PERSON can watch things (#275). It was one list for the household,
+-- so a friend's picks were filtered to somebody else's subscriptions.
 CREATE TABLE IF NOT EXISTS watch_platform (
   id           text PRIMARY KEY,
-  name         text NOT NULL UNIQUE,
+  user_id      text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+  name         text NOT NULL,
   active       boolean NOT NULL DEFAULT true,
   monthly_cost numeric(8,2) NOT NULL DEFAULT 0,
-  can_rent     boolean NOT NULL DEFAULT false
+  can_rent     boolean NOT NULL DEFAULT false,
+  -- A database made before #275 gets this from own_services.sql.
+  CONSTRAINT watch_platform_user_id_name_key UNIQUE (user_id, name)
 );
 
 -- A recommendation somebody kept. Attributed, because "for Devon and Gran" is

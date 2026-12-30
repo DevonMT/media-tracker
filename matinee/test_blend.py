@@ -117,7 +117,7 @@ class ScoreShape(unittest.TestCase):
             st.taste_profile.return_value = []
             st.rules_for.return_value = []
             st.seen_by.return_value = set()
-            st.platforms.return_value = []
+            st.services_for.return_value = []
             st.saved.return_value = []
             asked = []
 

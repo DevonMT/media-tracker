@@ -165,7 +165,7 @@ def build_prompt(people, rules, seen, platforms, want, allow_rewatch):
         "Be honest about the weak fit rather than flattering the group — an "
         "inflated low score is what puts on a film somebody hates.\n"
         "`reason` should say why it suits the group in one sentence, naming the "
-        "tension if there is one."
+        "tension if there is one. Never name a streaming service in it."
         % (want, who, blocks, veto_text, avail, seen_text))
 
 
@@ -232,16 +232,44 @@ def _norm_provider(s):
     return re.sub(r"[^a-z0-9]", "", (s or "").replace("+", " plus ").lower())
 
 
-def availability(p, platforms, tmdb):
-    """Where one title can be watched by the group, from TMDB.
-
-    Returns (state, where): "streaming" (where = the group's services that
-    carry it), "rent" (where = ["Rent: ...", "Buy: ..."], only if a service can rent),
-    "gone" (TMDB knows it, but none of the group's services carry it),
-    "missing" (TMDB has never heard of it) or "unknown" (TMDB unreachable).
-    """
+def _carried(streams, platforms):
+    """Which of these services carry it, named the way their owner typed them."""
     names = {_norm_provider(x["name"]): x["name"] for x in platforms}
-    can_rent = any(x.get("can_rent") for x in platforms)
+    return sorted({names[k] for pn in map(_norm_provider, streams)
+                   for k in names if k and (k in pn or pn in k)})
+
+
+def _everywhere(streams, most=4):
+    """The services TMDB lists, without the "Netflix Standard with Ads" beside
+    "Netflix". Says nothing about who in a group has which."""
+    out, keys = [], []
+    for s in sorted(set(streams), key=lambda s: (len(_norm_provider(s)), s)):
+        k = _norm_provider(s)
+        if k and not any(k.startswith(had) for had in keys):
+            keys.append(k)
+            out.append(s)
+    return sorted(out)[:most]
+
+
+def availability(p, platforms, tmdb, others=(), anywhere=False):
+    """Where one title can be watched, from TMDB.
+
+    `platforms` are the asker's own services, `others` those of the people
+    they are picking for. ANYBODY'S SERVICE COUNTS: a group watches together,
+    so one person having it is enough. With no services from anybody there is
+    nothing to filter by, and a title is kept wherever it streams (`anywhere`
+    asks for that outright).
+
+    Returns (state, where): "streaming" (where = the asker's services that
+    carry it, or every service TMDB lists when none of theirs does, so a card
+    never names what somebody else has), "rent" (where = ["Rent: ...",
+    "Buy: ..."], only if a service can rent), "any" (nothing to filter by, and
+    TMDB lists it nowhere), "gone" (TMDB knows it, but none of the services
+    carry it), "missing" (TMDB has never heard of it) or "unknown" (TMDB
+    unreachable).
+    """
+    anywhere = anywhere or not (platforms or others)
+    can_rent = anywhere or any(x.get("can_rent") for x in [*platforms, *others])
     kind = "show" if p.get("kind") == "show" else "movie"
     try:
         # A pick that came from TMDB already has its id; only a model's pick
@@ -254,32 +282,34 @@ def availability(p, platforms, tmdb):
     except Exception:  # noqa: BLE001 — unverified
         return "unknown", []
     streams = (prov.get("flatrate") or []) + (prov.get("free") or []) + (prov.get("ads") or [])
-    where = sorted({names[k] for pn in map(_norm_provider, streams)
-                    for k in names if k and (k in pn or pn in k)})
+    where = _carried(streams, platforms)
+    if not where and (anywhere or _carried(streams, others)):
+        where = _everywhere(streams)
     if where:
         return "streaming", where
     lines = [label + ": " + ", ".join(sorted(set(prov.get(key) or []))[:2])
              for label, key in (("Rent", "rent"), ("Buy", "buy")) if prov.get(key)]
     if can_rent and lines:
         return "rent", lines
-    return "gone", []
+    return ("any" if anywhere else "gone"), []
 
 
-def where_to_watch(picks, platforms, tmdb, workers=6):
+def where_to_watch(picks, platforms, tmdb, others=(), workers=6):
     """Check each pick against TMDB: does it exist, and can the group watch it?
 
     Drops a pick TMDB has never heard of (an invented title) and one on none of
     the group's services — unless a service allows renting and TMDB lists it
-    for rent. Sets `where` to the services that carry it, which the card shows
-    instead of the model's guess. If TMDB cannot be reached the pick is kept,
+    for rent. Nobody with a service set means nothing is dropped for being on
+    the wrong one. Sets `where` to where it can be watched (see availability),
+    which the card shows instead of the model's guess. If TMDB cannot be reached the pick is kept,
     unverified: a network hiccup is not the pick's fault, and an empty page
     would be worse than an unchecked card.
     """
     def check(p):
-        state, where = availability(p, platforms, tmdb)
+        state, where = availability(p, platforms, tmdb, others)
         if state == "unknown":
             return dict(p, where=[], verified=False)
-        if state in ("streaming", "rent"):
+        if state in ("streaming", "rent", "any"):
             return dict(p, where=where, verified=True)
         return None
 
@@ -301,17 +331,22 @@ def kept_availability(rows, platforms, tmdb, now=None, workers=6):
     """Each kept pick with `where` (services, or "Rent: ..."/"Buy: ...") and `gone` (True
     when TMDB lists it and no active service carries it). A pick TMDB cannot
     place, or cannot be reached for, gets neither: no line is better than a
-    wrong one."""
+    wrong one.
+
+    `platforms` are the asker's own. A pick kept for other people too is never
+    `gone`, since it may be on one of theirs: when it isn't on yours, the line
+    says where it streams. Their services are not read for it."""
     now = time.time() if now is None else now
     plats = tuple(sorted(x["name"] for x in platforms if x.get("name")))
     rent = any(x.get("can_rent") for x in platforms)
 
     def check(r):
-        key = (title_key(r.get("name")), r.get("year"), r.get("kind"), plats, rent)
+        group = any(uid != r.get("requested_by") for uid in r.get("audience") or [])
+        key = (title_key(r.get("name")), r.get("year"), r.get("kind"), plats, rent, group)
         hit = _seen.get(key)
         if hit and now - hit[0] < hit[1]:
             return hit[2]
-        state, where = availability(r, platforms, tmdb)
+        state, where = availability(r, platforms, tmdb, anywhere=group)
         _seen[key] = (now, UNKNOWN_FOR if state == "unknown" else FRESH_FOR, (state, where))
         return state, where
 
@@ -353,6 +388,12 @@ def filter_vetoes(picks, rules):
     return kept
 
 
+# Only ever about the asker's own list, and true whether or not somebody else in
+# the group has one: it must not say which.
+NO_SERVICES = ("You don't have any streaming services turned on, so picks aren't matched to yours. "
+               "Add them in Settings, under Where You Can Watch.")
+
+
 def recommend(ask_structured, viewer_id, audience_ids, want=6, allow_rewatch=False, tmdb=None):
     """The whole thing: gather, ask, filter, rank.
 
@@ -387,7 +428,11 @@ def recommend(ask_structured, viewer_id, audience_ids, want=6, allow_rewatch=Fal
 
     rules = store.rules_for(audience_ids)
     seen = store.seen_by(audience_ids)
-    plats = [p["name"] for p in store.platforms(active_only=True)]
+    services = store.services_for(viewer_id, audience_ids)
+    mine = [s for s in services if s["user_id"] == viewer_id]
+    others = [s for s in services if s["user_id"] != viewer_id]
+    # One list for the model, with nobody's name on it.
+    plats = sorted({_norm_provider(s["name"]): s["name"] for s in others + mine}.values())
 
     # The note is for the asker, who is "you" in it. "you" and "somebody"
     # take a capital when they open the sentence; a username keeps its own.
@@ -401,8 +446,11 @@ def recommend(ask_structured, viewer_id, audience_ids, want=6, allow_rewatch=Fal
     kept = [s["name"] for s in store.saved(viewer_id)]
     picks = drop_seen(picks, kept + ([] if allow_rewatch else list(seen)))
     if tmdb is not None:
-        picks = where_to_watch(picks, store.platforms(active_only=True), tmdb)
+        picks = where_to_watch(picks, mine, tmdb, others)
     picks = rank(picks, set(audience_ids))[:want]
+    # The model's own guess at a service comes from the whole group's list, so
+    # it could name one that only somebody else has. `where` is what is shown.
+    picks = [dict(p, platform=None) for p in picks]
 
     note = None
     if thin:
@@ -414,6 +462,8 @@ def recommend(ask_structured, viewer_id, audience_ids, want=6, allow_rewatch=Fal
         verb = "has" if len(thin) == 1 and thin[0] != "you" else "have"
         note = ("%s %s only a few titles rated, so the score is a guess more "
                 "than a read." % (who, verb))
+    if viewer_id in audience_ids and not mine:
+        note = " ".join(n for n in (note, NO_SERVICES) if n)
     return {"picks": picks, "note": note, "people": people}
 
 
@@ -466,7 +516,7 @@ def more_like_this(viewer_id, tmdb, want=5):
     ranked = filter_vetoes(ranked, store.rules_for([viewer_id]))
     ranked.sort(key=lambda c: (-c["score"], -c["vote_average"]))
 
-    plats = store.platforms(active_only=True)
+    plats = store.platforms(viewer_id, active_only=True)
     picks = []
     for i in range(0, min(len(ranked), CHECK_CAP), CHECK_BATCH):
         for p in where_to_watch(ranked[i:i + CHECK_BATCH], plats, tmdb):
@@ -475,6 +525,9 @@ def more_like_this(viewer_id, tmdb, want=5):
         if len(picks) >= want:
             break
     picks = picks[:want]
+    if not plats:
+        return {"picks": picks, "note": NO_SERVICES if picks else
+                "Nothing new right now. Rate a few more titles and we'll look again."}
     return {"picks": picks,
             "note": None if picks else "Nothing new on your services right now. "
                                        "Rate a few more titles and we'll look again."}
