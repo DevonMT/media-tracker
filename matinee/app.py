@@ -200,7 +200,10 @@ def _kept(user_id):
     if not rows:
         return rows
     try:
-        return blend.kept_availability(rows, store.platforms(user_id, active_only=True), tmdb)
+        # The audience was posted by a browser; services_for checks the share.
+        people = {uid for r in rows for uid in r.get("audience") or []} - {user_id}
+        return blend.kept_availability(rows, store.platforms(user_id, active_only=True), tmdb,
+                                       group=store.services_for(user_id, sorted(people)))
     except Exception as exc:  # noqa: BLE001
         print("matinee: kept availability failed: %s" % exc, file=sys.stderr, flush=True)
         return rows
@@ -761,6 +764,8 @@ def stop_share(viewer_id: str, request: Request):
 COMMON_SERVICES = ("Amazon Prime Video", "Apple TV", "Disney Plus", "HBO Max", "Hulu",
                    "Netflix", "Paramount Plus", "Peacock", "Pluto TV", "Tubi TV")
 
+MAX_SERVICES = 30
+
 
 def _service(form):
     """(name, monthly cost, None) from the Settings form, or (None, None, why not)."""
@@ -823,6 +828,10 @@ async def set_platform(request: Request):
     who = me(request)
     form = await request.form()
     name, cost, problem = _service(form)
+    if not problem:
+        have = {p["name"].lower() for p in store.platforms(who["id"])}
+        if name.lower() not in have and len(have) >= MAX_SERVICES:
+            problem = "You have %d services, the most you can add. Remove one first." % MAX_SERVICES
     if problem:
         resp = _settings_page(request, who, service_note=problem)
         resp.status_code = 400
@@ -837,7 +846,7 @@ async def drop_platform(request: Request):
     _check_origin(request)
     who = me(request)
     form = await request.form()
-    store.drop_platform(who["id"], _text(form, "name"))
+    store.drop_platform(who["id"], str(form.get("name") or ""))   # as stored, spaces and all
     return RedirectResponse("/settings", status_code=303)
 
 

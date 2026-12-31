@@ -235,11 +235,27 @@ def _norm_provider(s):
 def _carried(streams, platforms):
     """Which of these services carry it, named the way their owner typed them."""
     names = {_norm_provider(x["name"]): x["name"] for x in platforms}
+
+    def same(k, pn):
+        # "Starz Apple TV Channel" is Starz, sold through Apple TV: having
+        # Apple TV doesn't get you it.
+        return pn.startswith(k) if pn.endswith("channel") else (k in pn or pn in k)
     return sorted({names[k] for pn in map(_norm_provider, streams)
-                   for k in names if k and (k in pn or pn in k)})
+                   for k in names if k and same(k, pn)})
 
 
-def _everywhere(streams, most=4):
+def _hide_services(reason, others, mine):
+    """The model is told not to name a service in its reason. If it names one
+    only somebody else in the group has, the sentence goes: that is theirs."""
+    own = {_norm_provider(s["name"]) for s in mine}
+    for s in others:
+        if _norm_provider(s["name"]) not in own and re.search(
+                r"(?<!\w)%s(?!\w)" % re.escape(s["name"]), reason or "", re.I):
+            return ""
+    return reason
+
+
+def _everywhere(streams):
     """The services TMDB lists, without the "Netflix Standard with Ads" beside
     "Netflix". Says nothing about who in a group has which."""
     out, keys = [], []
@@ -248,17 +264,16 @@ def _everywhere(streams, most=4):
         if k and not any(k.startswith(had) for had in keys):
             keys.append(k)
             out.append(s)
-    return sorted(out)[:most]
+    return sorted(out)
 
 
-def availability(p, platforms, tmdb, others=(), anywhere=False):
+def availability(p, platforms, tmdb, others=()):
     """Where one title can be watched, from TMDB.
 
     `platforms` are the asker's own services, `others` those of the people
     they are picking for. ANYBODY'S SERVICE COUNTS: a group watches together,
     so one person having it is enough. With no services from anybody there is
-    nothing to filter by, and a title is kept wherever it streams (`anywhere`
-    asks for that outright).
+    nothing to filter by, and a title is kept wherever it streams.
 
     Returns (state, where): "streaming" (where = the asker's services that
     carry it, or every service TMDB lists when none of theirs does, so a card
@@ -268,7 +283,7 @@ def availability(p, platforms, tmdb, others=(), anywhere=False):
     carry it), "missing" (TMDB has never heard of it) or "unknown" (TMDB
     unreachable).
     """
-    anywhere = anywhere or not (platforms or others)
+    anywhere = not (platforms or others)
     can_rent = anywhere or any(x.get("can_rent") for x in [*platforms, *others])
     kind = "show" if p.get("kind") == "show" else "movie"
     try:
@@ -327,26 +342,27 @@ UNKNOWN_FOR = 10 * 60  # TMDB down: try again soon, but not on every page load
 _seen = {}
 
 
-def kept_availability(rows, platforms, tmdb, now=None, workers=6):
+def kept_availability(rows, platforms, tmdb, now=None, workers=6, group=()):
     """Each kept pick with `where` (services, or "Rent: ..."/"Buy: ...") and `gone` (True
     when TMDB lists it and no active service carries it). A pick TMDB cannot
     place, or cannot be reached for, gets neither: no line is better than a
     wrong one.
 
-    `platforms` are the asker's own. A pick kept for other people too is never
-    `gone`, since it may be on one of theirs: when it isn't on yours, the line
-    says where it streams. Their services are not read for it."""
+    `platforms` are the asker's own, `group` the store.services_for rows of the
+    people their picks were kept for: a pick counts the services of its own
+    audience, the same as when it was picked."""
     now = time.time() if now is None else now
-    plats = tuple(sorted(x["name"] for x in platforms if x.get("name")))
-    rent = any(x.get("can_rent") for x in platforms)
+    def named(services):
+        return tuple(sorted((x["name"], bool(x.get("can_rent"))) for x in services if x.get("name")))
 
     def check(r):
-        group = any(uid != r.get("requested_by") for uid in r.get("audience") or [])
-        key = (title_key(r.get("name")), r.get("year"), r.get("kind"), plats, rent, group)
+        others = [s for s in group if s["user_id"] != r.get("requested_by")
+                  and s["user_id"] in (r.get("audience") or [])]
+        key = (title_key(r.get("name")), r.get("year"), r.get("kind"), named(platforms), named(others))
         hit = _seen.get(key)
         if hit and now - hit[0] < hit[1]:
             return hit[2]
-        state, where = availability(r, platforms, tmdb, anywhere=group)
+        state, where = availability(r, platforms, tmdb, others)
         _seen[key] = (now, UNKNOWN_FOR if state == "unknown" else FRESH_FOR, (state, where))
         return state, where
 
@@ -450,7 +466,8 @@ def recommend(ask_structured, viewer_id, audience_ids, want=6, allow_rewatch=Fal
     picks = rank(picks, set(audience_ids))[:want]
     # The model's own guess at a service comes from the whole group's list, so
     # it could name one that only somebody else has. `where` is what is shown.
-    picks = [dict(p, platform=None) for p in picks]
+    picks = [dict(p, platform=None, reason=_hide_services(p.get("reason"), others, mine))
+             for p in picks]
 
     note = None
     if thin:

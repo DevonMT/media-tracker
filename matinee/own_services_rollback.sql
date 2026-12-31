@@ -1,8 +1,9 @@
 -- Undo own_services.sql: one list for everyone again, the owner's (#275).
 --
--- Put the code from before #275 live first, then run this straight after. That
--- code reads the new shape as one list, so until this runs it shows and uses
--- everybody's services together.
+-- Run this FIRST, then put the code from before #275 live straight after. In
+-- between, Settings and Recommend fail, and nothing is shown. The other way
+-- round, the old code reads the new shape as one list and shows everybody's
+-- services, with what they pay, to anybody signed in.
 --
 -- Other people's services can't stay in the old shape. They are copied to
 -- watch_platform_people (which the matinee role can't read) before they go.

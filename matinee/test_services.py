@@ -107,20 +107,34 @@ class KeptForAGroup(unittest.TestCase):
     def setUp(self):
         blend._seen.clear()
 
-    def kept(self, name, audience, mine=None):
+    def kept(self, name, audience, mine=None, group=(row("gran", "Peacock"),)):
         r = {"name": name, "kind": "show", "requested_by": "devon", "audience": audience}
-        out = blend.kept_availability([r], self.MINE if mine is None else mine, FakeTmdb(), now=0)[0]
+        out = blend.kept_availability([r], self.MINE if mine is None else mine, FakeTmdb(), now=0, group=group)[0]
         return out["where"], out["gone"]
 
-    def test_kept_for_me_alone_is_gone_when_not_on_mine(self):
+    def test_kept_for_me_alone_ignores_what_others_have(self):
         self.assertEqual(self.kept("Poker Face", ["devon"]), ([], True))
 
-    def test_kept_for_a_group_says_where_it_streams_and_is_never_gone(self):
+    def test_kept_for_a_group_counts_the_groups_services(self):
         self.assertEqual(self.kept("Poker Face", ["devon", "gran"]), (["Fubo", "Peacock Premium"], False))
         self.assertEqual(self.kept("Dark", ["devon", "gran"]), (["Netflix"], False))
+        self.assertEqual(self.kept("Severance", ["devon", "gran"]), ([], True))
 
     def test_no_services_is_never_gone(self):
         self.assertEqual(self.kept("Severance", ["devon"], []), (["Apple TV"], False))
+
+
+class Matching(unittest.TestCase):
+    def test_a_channel_sold_through_a_service_is_not_that_service(self):
+        apple = [{"name": "Apple TV"}]
+        self.assertEqual(blend._carried(["Starz Apple TV Channel"], apple), [])
+        self.assertEqual(blend._carried(["Apple TV Plus"], apple), ["Apple TV"])
+        self.assertEqual(blend._carried(["HBO Max Amazon Channel"], [{"name": "HBO Max"}]), ["HBO Max"])
+
+    def test_a_reason_naming_somebody_elses_service_is_dropped(self):
+        mine, theirs = [row("devon", "Netflix")], [row("gran", "Sam's Peacock login"), row("gran", "netflix")]
+        self.assertEqual(blend._hide_services("It's on Sam's Peacock login.", theirs, mine), "")
+        self.assertEqual(blend._hide_services("A Netflix hit.", theirs, mine), "A Netflix hit.")
 
 
 class Routes(unittest.TestCase):
@@ -166,6 +180,13 @@ class Routes(unittest.TestCase):
             self.assertEqual(r.status_code, 400, data)
             self.assertIn('role="alert">Enter the', r.text)
         self.st.set_platform.assert_not_called()
+
+    def test_the_list_has_a_limit_but_editing_still_works(self):
+        self.st.platforms.return_value = [{"name": "S%d" % i, "active": True, "monthly_cost": 0,
+                                           "can_rent": False} for i in range(30)]
+        self.assertEqual(self.post(name="Hulu").status_code, 400)
+        self.st.set_platform.assert_not_called()
+        self.assertEqual(self.post(name="s3").status_code, 303)
 
     def test_another_origin_is_refused(self):
         self.h["origin"] = "https://evil.example"
